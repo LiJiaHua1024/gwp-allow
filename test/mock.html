@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>mock gemini page</title>
+<style>
+  body { font-family: sans-serif; }
+  #conv { margin: 16px; }
+  button.allow { display: inline-block; margin: 4px; }
+  mat-dialog-container { position: fixed; inset: 0; background: rgba(0, 0, 0, .4); padding: 40px; }
+  [role="dialog"] { background: #fff; padding: 24px; position: relative; }
+</style>
+<div id="app">
+  <div id="conv"></div>
+  <rich-textarea><div contenteditable="true" role="textbox" id="box"></div></rich-textarea>
+</div>
+<script>
+// 模拟 Gemini 对话页里 gwp-allow 依赖的 DOM 行为：
+// - Allow / 允许 按钮，可能只有 aria-label；点过之后变 disabled
+// - 休息提示与决策弹窗（只有前者应该被点掉）
+// - 选择题卡（推荐项应被选中并提交）
+const conv = document.getElementById("conv");
+window.mock = { allowClicks: 0, dialogClicks: {} };
+window.mock.allow = (text, aria, tag, disabled) => {
+  const b = document.createElement("button");
+  if (text) b.textContent = text;
+  if (aria) b.setAttribute("aria-label", aria);
+  if (tag) b.dataset.tag = tag;
+  b.className = "allow";
+  b.disabled = !!disabled;
+  b.addEventListener("click", () => { b.disabled = true; window.mock.allowClicks++; });
+  conv.append(b);
+};
+const overlay = () => {
+  let o = document.getElementById("overlay");
+  if (!o) { o = document.createElement("div"); o.id = "overlay"; document.body.append(o); }
+  return o;
+};
+const openDialog = (lines, buttons) => {
+  const o = overlay();
+  const d = document.createElement("mat-dialog-container");
+  d.setAttribute("role", "dialog");
+  for (const line of lines) { const p = document.createElement("p"); p.textContent = line; d.append(p); }
+  for (const name of buttons) {
+    const b = document.createElement("button");
+    b.textContent = name;
+    b.addEventListener("click", () => {
+      window.mock.dialogClicks[name] = (window.mock.dialogClicks[name] || 0) + 1;
+      d.remove();
+      if (!o.querySelector("mat-dialog-container")) { o.remove(); document.getElementById("app").removeAttribute("aria-hidden"); }
+    });
+    d.append(b);
+  }
+  o.append(d);
+  document.getElementById("app").setAttribute("aria-hidden", "true");
+};
+window.mock.breakReminder = () => openDialog(
+  ["休息一下", "你已经与 Gemini 聊了好一会儿。"],
+  ["知道了"]);
+window.mock.decisionDialog = () => openDialog(
+  ["要删除对话吗？", "此操作将从 Gemini 应用活动记录中删除提示、回答和反馈。"],
+  ["取消", "删除"]);
+window.mock.clearDialogs = () => {
+  document.getElementById("overlay")?.remove();
+  document.getElementById("app").removeAttribute("aria-hidden");
+};
+window.mock.choiceCard = () => {
+  const card = document.createElement("div");
+  card.id = "choice-card";
+  const p = document.createElement("p");
+  p.textContent = "请选择推进方案";
+  card.append(p);
+  for (const name of ["方案一", "方案二 推荐"]) {
+    const r = document.createElement("div");
+    r.setAttribute("role", "radio");
+    r.textContent = name;
+    r.addEventListener("click", () => { window.mock.choicePicked = name; });
+    card.append(r);
+  }
+  const sub = document.createElement("button");
+  sub.textContent = "提交";
+  sub.addEventListener("click", () => {
+    window.mock.choiceSubmitted = window.mock.choicePicked || "none";
+    card.remove();
+  });
+  card.append(sub);
+  conv.append(card);
+};
+</script>

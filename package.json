@@ -1,0 +1,32 @@
+{
+  "name": "gwp-allow",
+  "version": "0.1.0",
+  "description": "Auto-click Allow on Gemini Work (gemini.google.com/app) pages — standalone extract from GWP.",
+  "type": "module",
+  "bin": {
+    "gwp-allow": "bin/gwp-allow.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "scripts": {
+    "test": "node test/e2e.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "gemini",
+    "gemini-work",
+    "chrome",
+    "cdp",
+    "automation",
+    "auto-allow"
+  ],
+  "license": "(MIT OR Apache-2.0)"
+}
