@@ -123,7 +123,54 @@ try {
     appLog.slice(-500));
   s3.close();
 
-  ok("logs approvals", /approved/.test(appLog), appLog.slice(-500));
+ ok("logs approvals", /approved/.test(appLog), appLog.slice(-500));
+
+  app.kill("SIGINT");
+  await waitFor(() => app.exitCode !== null, 5000);
+  ok("exits cleanly on Ctrl-C", app.exitCode === 0, `exitCode=${app.exitCode}`);
+
+  const clicksAtStop = await js("window.mock.allowClicks");
+  await mock("allow", "Allow", null, "after-stop");
+  await sleep(500);
+  ok("does not click after Ctrl-C",
+    (await js("window.mock.allowClicks")) === clicksAtStop && !(await disabled("after-stop")));
+  ok("removes the page script on Ctrl-C", !(await js("!!window.__gwp")));
+
+  await s.send("Page.reload");
+  await waitFor(() => js("typeof window.mock?.allow === 'function'"), 10000);
+  await sleep(500);
+  ok("does not re-inject the page script after Ctrl-C", !(await js("!!window.__gwp")));
+
+  const tabA = await (await fetch(`http://127.0.0.1:${CDP}/json/new?${encodeURIComponent(BASE + "/app/conv3")}`, { method: "PUT" })).json();
+  const tabB = await (await fetch(`http://127.0.0.1:${CDP}/json/new?${encodeURIComponent(BASE + "/app/conv4")}`, { method: "PUT" })).json();
+  const sA = await connect(tabA.webSocketDebuggerUrl);
+  const sB = await connect(tabB.webSocketDebuggerUrl);
+  const jsA = (code) => sA.eval(code);
+  const jsB = (code) => sB.eval(code);
+  let app2Log = "";
+  const app2 = spawn(process.execPath, [BIN, "--port", String(CDP), "--url-match", `${PORT}/app/conv3`, "--no-launch", "--poll", "150"],
+    { stdio: ["ignore", "pipe", "pipe"] });
+  app2.stdout.on("data", (b) => { app2Log += b; });
+  app2.stderr.on("data", (b) => { app2Log += b; });
+  try {
+    await waitFor(() => jsA("typeof window.mock?.allow === 'function'"), 10000);
+    await waitFor(() => jsB("typeof window.mock?.allow === 'function'"), 10000);
+    ok("attaches to the tab matching --url-match",
+      await waitFor(() => jsA("!!(window.__gwp && window.__gwp.poll)"), 10000), app2Log.slice(-800));
+    await sleep(400);
+    ok("does not attach to other conversation tabs", !(await jsB("!!window.__gwp")), app2Log.slice(-500));
+    await jsA("window.mock.allow('Allow', null, 'targeted')");
+    await jsB("window.mock.allow('Allow', null, 'untargeted')");
+    ok("clicks Allow in the selected conversation",
+      await waitFor(() => jsA("!!document.querySelector('button[data-tag=\"targeted\"]')?.disabled"), 5000), app2Log.slice(-800));
+    await sleep(600);
+    ok("leaves the other conversation alone",
+      !(await jsB("!!document.querySelector('button[data-tag=\"untargeted\"]')?.disabled")), app2Log.slice(-500));
+  } finally {
+    app2.kill("SIGINT");
+    await waitFor(() => app2.exitCode !== null, 5000);
+    sA.close(); sB.close();
+  }
 } finally {
   try { s.close(); } catch {}
   app.kill("SIGTERM");

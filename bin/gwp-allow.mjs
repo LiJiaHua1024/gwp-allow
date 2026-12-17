@@ -22,8 +22,9 @@ Options:
   --profile <dir>      Chrome profile directory (default: ~/.gwp-allow/chrome-profile)
   --headless           Launch Chrome headless (cannot log in interactively)
   --no-launch          Only attach to Chrome already listening on --port
-  --poll <ms>          Poll interval in milliseconds (default: 1500)
-  --url-match <text>   URL substring of tabs to watch (default: gemini.google.com/app)
+  --poll <ms>          Poll interval in milliseconds (default: 3000)
+  --url-match <text>   URL substring of tabs to watch (default: gemini.google.com/app).
+                       One conversation only: --url-match "gemini.google.com/app/<id>"
   -h, --help           Show this help
   -v, --version        Show version
 
@@ -37,11 +38,14 @@ function die(msg) {
   process.exit(1);
 }
 
+const nodeMajor = Number(process.versions.node.split(".")[0]);
+if (!Number.isInteger(nodeMajor) || nodeMajor < 22) die(`Node.js 22 or newer is required (found ${process.versions.node})`);
+
 function parseArgs(argv) {
   const opts = {
     port: 9222,
     profile: process.env.GWP_ALLOW_PROFILE || path.join(os.homedir(), ".gwp-allow", "chrome-profile"),
-    pollMs: 1500,
+    pollMs: 3000,
     headless: false,
     launch: true,
     urlMatch: "gemini.google.com/app",
@@ -69,7 +73,12 @@ function parseArgs(argv) {
         opts.pollMs = n;
         break;
       }
-      case "--url-match": opts.urlMatch = val(); break;
+      case "--url-match": {
+        const v = val();
+        if (!v) die("--url-match must not be empty");
+        opts.urlMatch = v;
+        break;
+      }
       case "--headless": opts.headless = true; break;
       case "--no-launch": opts.launch = false; break;
       default: die(`unknown option: ${a}\n\n${HELP}`);
@@ -87,28 +96,33 @@ const matches = (url) => typeof url === "string" && url.includes(opts.urlMatch);
 const pages = new Map(); // targetId -> page
 const attaching = new Set();
 let scanning = false;
+let stopping = false;
+let launchedHeadless = false;
 let downSince = 0;
 let lastDownLog = 0;
 let hintedNoTabs = false;
 
 async function attach(target) {
   const s = await connect(target.webSocketDebuggerUrl);
+  let scriptId = null;
   try {
     await s.send("Page.enable");
     await s.send("Runtime.enable");
-    await s.send("Page.addScriptToEvaluateOnNewDocument", { source: pageAgent }); // 刷新、跳转后自动重装
+    const script = await s.send("Page.addScriptToEvaluateOnNewDocument", { source: pageAgent });
+    scriptId = script?.identifier || null;
     await s.eval(pageAgent + ";1");
   } catch (e) {
     s.close();
     throw e;
   }
-  const page = { id: target.id, s, url: target.url, approved: 0, choices: 0, breaks: 0, loginWarned: false, ticking: false };
+  if (stopping) { s.close(); return; }
+  const page = { id: target.id, s, scriptId, url: target.url, approved: 0, choices: 0, breaks: 0, loginWarned: false, ticking: false, lastError: null };
   pages.set(target.id, page);
   log(`attached ${target.id} ${target.url}`);
 }
 
 async function scan() {
-  if (scanning) return;
+  if (scanning || stopping) return;
   scanning = true;
   try {
     const targets = await listTargets(opts.port);
@@ -124,6 +138,7 @@ async function scan() {
     }
     if (matching.length) hintedNoTabs = false;
     for (const t of matching) {
+      if (stopping) break;
       if (pages.has(t.id) || attaching.has(t.id)) continue;
       attaching.add(t.id);
       attach(t).catch((e) => log(`attach ${t.id} failed: ${e.message}`)).finally(() => attaching.delete(t.id));
@@ -140,15 +155,17 @@ async function scan() {
 }
 
 async function tick(page) {
-  if (page.ticking) return;
+  if (page.ticking || stopping) return;
   page.ticking = true;
   try {
-    const raw = await page.s.eval("window.__gwp && window.__gwp.snapshot ? JSON.stringify(window.__gwp.snapshot()) : null");
-    const snap = raw ? JSON.parse(raw) : null;
-    if (!snap) {
+    const raw = await page.s.eval("window.__gwp && window.__gwp.poll ? JSON.stringify(window.__gwp.poll()) : null");
+    if (!raw) {
       await page.s.eval(pageAgent + ";1");
+      page.lastError = null;
       return;
     }
+    const snap = JSON.parse(raw);
+    page.lastError = null;
     if (snap.approved > page.approved) {
       log(`approved ${snap.approved - page.approved} (total ${snap.approved}) on ${page.id}`);
       page.approved = snap.approved;
@@ -163,17 +180,36 @@ async function tick(page) {
     }
     if (snap.loginLost && !page.loginWarned) {
       page.loginWarned = true;
-      log(`login required on ${page.id}; sign in to Google in the browser window`);
+      const hint = launchedHeadless ? " (this browser is headless and has no visible window; use a desktop session or a signed-in profile)" : "";
+      log(`login required on ${page.id}; sign in to Google in the browser window${hint}`);
     }
     if (!snap.loginLost) page.loginWarned = false;
-    // 兜底：页内 MutationObserver 已经会点，这里每次轮询再点一次，覆盖注入前就已存在的按钮。
-    await page.s.eval("window.__gwp && (window.__gwp.clickAllow(), window.__gwp.clickChoice(), window.__gwp.dismissBreakReminder(), 1)");
   } catch (e) {
-    log(`tick ${page.id}: ${e.message}`);
+    if (page.lastError !== e.message) { page.lastError = e.message; log(`tick ${page.id}: ${e.message}`); }
   } finally {
     page.ticking = false;
   }
 }
+
+async function shutdown(code = 0) {
+  if (stopping) { process.exit(code); return; }
+  stopping = true;
+  log("stopping watcher");
+  const cleanups = [];
+  for (const p of pages.values()) {
+    cleanups.push((async () => {
+      try {
+        await p.s.eval("window.__gwp && window.__gwp.dispose ? (window.__gwp.dispose(), 1) : 0", { timeoutMs: 1000 });
+        if (p.scriptId) await p.s.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: p.scriptId }, { timeoutMs: 1000 });
+      } catch {}
+      try { p.s.close(); } catch {}
+    })());
+  }
+  await Promise.allSettled(cleanups);
+  process.exit(code);
+}
+process.on("SIGINT", () => void shutdown(0));
+process.on("SIGTERM", () => void shutdown(0));
 
 async function main() {
   console.log(`gwp-allow ${PKG.version}: auto-click Allow on Gemini Work pages (Ctrl-C to stop)`);
@@ -189,9 +225,11 @@ async function main() {
     const chrome = findChrome();
     if (!chrome) die("Chrome/Chromium/Edge not found; install one or set CHROME_PATH");
     const { pid, mode } = launchBrowser({ chrome, port: opts.port, profile: opts.profile, headless: opts.headless, url: GEMINI_URL });
-    log(`launched browser (${mode}), pid ${pid}, CDP :${opts.port}, profile ${opts.profile}`);
+    launchedHeadless = /headless/i.test(mode);
+    log(`launched browser (${mode}), pid ${pid}, CDP :${opts.port}, profile ${opts.profile}; sign in to Google in that window if asked`);
     const deadline = Date.now() + 20000;
     for (;;) {
+      if (stopping) return;
       try { await listTargets(opts.port, { timeoutMs: 1000 }); break; } catch (e) {
         if (Date.now() > deadline) die(`Chrome did not open DevTools on port ${opts.port}: ${e.message}`);
         await sleep(300);
@@ -199,12 +237,11 @@ async function main() {
     }
   }
   log(`watching tabs matching "${opts.urlMatch}" on CDP :${opts.port}`);
-  for (;;) {
+  while (!stopping) {
     await scan();
     for (const p of pages.values()) tick(p);
     await sleep(opts.pollMs);
   }
 }
 
-process.on("SIGINT", () => { console.log("\nbye"); process.exit(0); });
 main().catch((e) => die(e.stack || String(e)));

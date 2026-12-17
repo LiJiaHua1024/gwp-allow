@@ -2,23 +2,45 @@
 // 由 bin/gwp-allow.mjs 通过 CDP 注入。/*MATCH*/null 会在注入前换成一个 URL 子串，
 // 用来确认当前页仍是目标页面（避免标签页被导航去别的网站后还在乱点）。
 (() => {
-  const VERSION = 1;
+  const VERSION = 2;
   const MATCH = /*MATCH*/null;
-  if (window.__gwp && window.__gwp.version === VERSION) return;
-  if (window.__gwp && window.__gwp.observer) window.__gwp.observer.disconnect();
+  const prev = window.__gwp;
+  if (prev && prev.version === VERSION) return;
+  if (prev && typeof prev.dispose === "function") { try { prev.dispose(); } catch {} }
+  else if (prev && prev.observer) prev.observer.disconnect();
 
   const st = { version: VERSION, approved: 0, choices: 0, lastChoice: "", lastClickAt: 0, lastChoiceAt: 0,
-    observer: null, breaksDismissed: 0, lastBreakAt: 0, lastBreakText: "" };
+    observer: null, breaksDismissed: 0, lastBreakAt: 0, lastBreakText: "", sweepTimer: null, choiceTimer: null,
+    disposed: false };
   window.__gwp = st;
   const onTarget = () => !MATCH || location.href.includes(MATCH);
 
   // 后台标签页里 Gemini 会暂停渲染：批准卡不出现、DOM 不更新。这个浏览器只服务于本工具，
-  // 页面永远当自己是前台，代价可忽略。
+  // 页面永远当自己是前台，代价可忽略。退出时恢复原状。
+  let visibilityPatched = false;
+  const visibilityChange = (e) => e.stopImmediatePropagation();
   try {
     Object.defineProperty(document, "visibilityState", { get: () => "visible", configurable: true });
     Object.defineProperty(document, "hidden", { get: () => false, configurable: true });
-    window.addEventListener("visibilitychange", (e) => e.stopImmediatePropagation(), true);
+    window.addEventListener("visibilitychange", visibilityChange, true);
+    visibilityPatched = true;
   } catch {}
+
+  st.dispose = () => {
+    if (st.disposed) return;
+    st.disposed = true;
+    if (st.observer) { st.observer.disconnect(); st.observer = null; }
+    if (st.sweepTimer) { clearTimeout(st.sweepTimer); st.sweepTimer = null; }
+    if (st.choiceTimer) { clearTimeout(st.choiceTimer); st.choiceTimer = null; }
+    if (visibilityPatched) {
+      try {
+        window.removeEventListener("visibilitychange", visibilityChange, true);
+        delete document.visibilityState;
+        delete document.hidden;
+      } catch {}
+    }
+    if (window.__gwp === st) delete window.__gwp;
+  };
 
   const label = (b) => (b.getAttribute("aria-label") || "").trim();
   const text = (b) => (b.textContent || "").trim();
@@ -28,7 +50,7 @@
     .filter((b) => !b.disabled && (isAllow(text(b)) || isAllow(label(b))));
 
   st.clickAllow = () => {
-    if (!onTarget()) return 0;
+    if (st.disposed || !onTarget()) return 0;
     const btns = allowButtons();
     if (!btns.length) return 0;
     const now = Date.now();
@@ -55,7 +77,7 @@
   const BREAK_MARKERS = ["休息一下", "你已经与 Gemini 聊了好一会儿", "take a break"];
   const BREAK_ACK = ["知道了", "Got it"];
   st.dismissBreakReminder = () => {
-    if (!onTarget()) return { dismissed: false, reason: "off-target" };
+    if (st.disposed || !onTarget()) return { dismissed: false, reason: "off-target" };
     const all = Array.from(document.querySelectorAll('mat-dialog-container[role="dialog"],[role="dialog"]')).filter(visible);
     // 嵌套的 role=dialog 只算最外层一个，避免同一弹窗被数成"多个"而拒绝处理。
     const outer = all.filter((d) => { for (let p = d.parentElement; p; p = p.parentElement) if (all.includes(p)) return false; return true; });
@@ -89,7 +111,7 @@
     return null;
   };
   st.clickChoice = () => {
-    if (!onTarget()) return 0;
+    if (st.disposed || !onTarget()) return 0;
     const c = choiceCard();
     if (!c) return 0;
     const now = Date.now();
@@ -100,7 +122,7 @@
     pick.click();
     st.choices++;
     st.lastChoice = (pick.innerText || "").replace(/\s+/g, " ").slice(0, 240);
-    setTimeout(() => { try { c.sub.click(); } catch (e) {} }, 300);
+    st.choiceTimer = setTimeout(() => { st.choiceTimer = null; if (st.disposed) return; try { c.sub.click(); } catch (e) {} }, 300);
     return 1;
   };
 
@@ -120,12 +142,27 @@
     loginLost: !hasComposer() && hasSignIn(),
   });
 
-  const start = () => {
-    st.observer = new MutationObserver(() => { st.clickAllow(); st.clickChoice(); st.dismissBreakReminder(); });
-    st.observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  const sweep = () => {
+    if (st.disposed || !onTarget()) return;
     st.clickAllow();
     st.clickChoice();
     st.dismissBreakReminder();
   };
-  if (document.body) start(); else document.addEventListener("DOMContentLoaded", start);
+  st.poll = () => {
+    sweep();
+    return st.snapshot();
+  };
+
+  // DOM 变化只安排一次延迟检查（最多 100ms 一次），流式输出时不会每个文本变化都全页扫描。
+  const scheduleSweep = () => {
+    if (st.disposed || st.sweepTimer) return;
+    st.sweepTimer = setTimeout(() => { st.sweepTimer = null; sweep(); }, 100);
+  };
+  const start = () => {
+    if (st.disposed) return;
+    st.observer = new MutationObserver(scheduleSweep);
+    st.observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    sweep();
+  };
+  if (document.body) start(); else document.addEventListener("DOMContentLoaded", start, { once: true });
 })();
