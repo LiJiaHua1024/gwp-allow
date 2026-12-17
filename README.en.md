@@ -74,7 +74,7 @@ Environment variables: `CHROME_PATH` sets the browser executable; `GWP_ALLOW_PRO
 
 ## Troubleshooting
 
-If the terminal prints `attached ...` but no clicks happen, the tab is being watched. If the page asks for login, the terminal prints `login required` and you need to sign in to Google in the browser window opened by the tool. If you are signed in, the page may not have an enabled Allow / 允许 button yet. The tool does not send messages or start Gemini tasks; open a Gemini Work conversation and trigger an action that needs approval.
+If the terminal prints `attached ...` but no clicks happen, the tab is being watched. If the page asks for login, the terminal usually prints `login required` and you need to sign in to Google in the browser window opened by the tool. If you are signed in, the page may not have an enabled Allow / 允许 button yet. The tool does not send messages or start Gemini tasks; open a Gemini Work conversation and trigger an action that needs approval.
 
 If you are signed in in your everyday Chrome and are asked to sign in again in another window, that is because a normal Chrome does not expose a DevTools port. To use an existing browser session, start Chrome with `--remote-debugging-port=9222 --user-data-dir=...` and run the tool with `--no-launch`. A new profile still needs to sign in once.
 

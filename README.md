@@ -74,7 +74,7 @@ google-chrome --remote-debugging-port=9222 --user-data-dir=/path/to/profile
 
 ## 常见问题
 
-**运行后终端只显示 `attached ...`，没有看到点击。** 工具已经接管页面。如果页面要求登录，终端会显示 `login required`，需要在工具打开的浏览器窗口中登录 Google；如果已经登录，可能当前页面还没有出现可点击的「允许 / Allow」按钮。工具不会代替你发消息或启动 Gemini 任务。打开 Gemini Work 对话并触发需要批准的操作后再看。
+**运行后终端只显示 `attached ...`，没有看到点击。** 工具已经接管页面。如果页面要求登录，终端通常会显示 `login required`，需要在工具打开的浏览器窗口中登录 Google；如果已经登录，可能当前页面还没有出现可点击的「允许 / Allow」按钮。工具不会代替你发消息或启动 Gemini 任务。打开 Gemini Work 对话并触发需要批准的操作后再看。
 
 **我平时用着自己的 Chrome，里面已经登录了，为什么还要在另一个窗口重新登录？** 普通 Chrome 没有开 DevTools 端口，工具连不上，所以会启动独立 profile 的新窗口。可以在自己的 Chrome 里用 `--remote-debugging-port=9222 --user-data-dir=...` 启动，然后用 `--no-launch` 让工具附着。新 profile 第一次同样需要登录。
 
