@@ -1,3 +1,5 @@
+English | [中文](README.zh-CN.md)
+
 # gwp-allow
 
 A standalone Node.js tool that clicks the Allow button on Gemini Work (`gemini.google.com/app`). It is extracted from the GWP toolkit and does not use an agent runtime, config file, hooks, repository access, or message handling. It watches Gemini tabs over the Chrome DevTools Protocol.
