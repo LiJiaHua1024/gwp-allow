@@ -12,7 +12,7 @@ const PKG = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.ur
 const PAGE_AGENT_TEMPLATE = fs.readFileSync(new URL("../src/page-agent.js", import.meta.url), "utf8");
 const GEMINI_URL = "https://gemini.google.com/app";
 
-const HELP = `gwp-allow ${PKG.version} — auto-click Allow on Gemini Work (${GEMINI_URL})
+const HELP = `gwp-allow ${PKG.version}: auto-click Allow on Gemini Work (${GEMINI_URL})
 
 Usage:
   gwp-allow [options]
@@ -120,7 +120,7 @@ async function scan() {
     const matching = targets.filter((t) => matches(t.url));
     if (!matching.length && pages.size === 0 && !hintedNoTabs) {
       hintedNoTabs = true;
-      log(`no matching tabs yet — open ${GEMINI_URL} (log in to Google there if asked)`);
+      log(`no matching tabs yet; open ${GEMINI_URL} (log in to Google there if asked)`);
     }
     if (matching.length) hintedNoTabs = false;
     for (const t of matching) {
@@ -163,7 +163,7 @@ async function tick(page) {
     }
     if (snap.loginLost && !page.loginWarned) {
       page.loginWarned = true;
-      log(`login required on ${page.id} — sign in to Google in the browser window`);
+      log(`login required on ${page.id}; sign in to Google in the browser window`);
     }
     if (!snap.loginLost) page.loginWarned = false;
     // 兜底：页内 MutationObserver 已经会点，这里每次轮询再点一次，覆盖注入前就已存在的按钮。
@@ -176,7 +176,7 @@ async function tick(page) {
 }
 
 async function main() {
-  console.log(`gwp-allow ${PKG.version} — auto-click Allow on Gemini Work pages (Ctrl-C to stop)`);
+  console.log(`gwp-allow ${PKG.version}: auto-click Allow on Gemini Work pages (Ctrl-C to stop)`);
   let reachable = false;
   try {
     await listTargets(opts.port, { timeoutMs: 1000 });

@@ -1,7 +1,7 @@
 {
   "name": "gwp-allow",
   "version": "0.1.0",
-  "description": "Auto-click Allow on Gemini Work (gemini.google.com/app) pages — standalone extract from GWP.",
+  "description": "Automatically clicks Allow on Gemini Work (gemini.google.com/app) pages via Chrome DevTools Protocol.",
   "type": "module",
   "bin": {
     "gwp-allow": "bin/gwp-allow.mjs"
