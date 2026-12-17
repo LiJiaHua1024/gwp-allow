@@ -2,7 +2,7 @@
 // 由 bin/gwp-allow.mjs 通过 CDP 注入。/*MATCH*/null 会在注入前换成一个 URL 子串，
 // 用来确认当前页仍是目标页面（避免标签页被导航去别的网站后还在乱点）。
 (() => {
-  const VERSION = 2;
+  const VERSION = 3;
   const MATCH = /*MATCH*/null;
   const prev = window.__gwp;
   if (prev && prev.version === VERSION) return;
@@ -44,10 +44,20 @@
 
   const label = (b) => (b.getAttribute("aria-label") || "").trim();
   const text = (b) => (b.textContent || "").trim();
-  const isAllow = (t) => t === "允许" || t === "Allow";
+  // 新版权限弹窗并排三个按钮：Don't allow / Allow once / Allow for this chat。
+  // 永远优先点「Allow for this chat / 在此对话中允许」；旧版单按钮 Allow/允许 次之；Allow once 只作兜底。
+  const allowRank = (t) => {
+    const s = t.trim().toLowerCase();
+    if (s === "allow for this chat" || s === "在此对话中允许") return 3;
+    if (s === "allow" || s === "允许") return 2;
+    if (s === "allow once" || s === "允许一次") return 1;
+    return 0;
+  };
+  const allowRankOf = (b) => Math.max(allowRank(text(b)), allowRank(label(b)));
   // 历史批准卡的按钮是 disabled 的，只有当前待批的是 enabled；按钮可能没有 aria-label，两个通道都要看。
+  // Don't allow / 不允许 与任何未知文案 rank 为 0，永不在候选里。
   const allowButtons = () => Array.from(document.querySelectorAll("button"))
-    .filter((b) => !b.disabled && (isAllow(text(b)) || isAllow(label(b))));
+    .filter((b) => !b.disabled && b.getAttribute("aria-disabled") !== "true" && allowRankOf(b) > 0);
 
   st.clickAllow = () => {
     if (st.disposed || !onTarget()) return 0;
@@ -55,9 +65,14 @@
     if (!btns.length) return 0;
     const now = Date.now();
     if (now - st.lastClickAt < 800) return 0; // 一次 DOM 变化会触发多次回调，不防抖会连点
+    let best = btns[0], bestRank = allowRankOf(best);
+    for (const b of btns.slice(1)) {
+      const r = allowRankOf(b);
+      if (r >= bestRank) { best = b; bestRank = r; } // 同优先级取最下方（最新）的卡
+    }
     st.lastClickAt = now;
     st.approved++;
-    btns[btns.length - 1].click(); // 最新的待批卡在最下方
+    best.click();
     return 1;
   };
 

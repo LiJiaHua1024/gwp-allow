@@ -29,6 +29,24 @@ window.mock.allow = (text, aria, tag, disabled) => {
   b.addEventListener("click", () => { b.disabled = true; window.mock.allowClicks++; });
   conv.append(b);
 };
+// 新版权限弹窗：Don't allow / Allow once / Allow for this chat 三个并排按钮，点任一后整组变 disabled。
+window.mock.allowChoiceMenu = () => {
+  const group = document.createElement("div");
+  const buttons = [["Don't allow", "na"], ["Allow once", "once"], ["Allow for this chat", "forchat"]].map(([name, tag]) => {
+    const b = document.createElement("button");
+    b.textContent = name;
+    b.dataset.tag = tag;
+    b.className = "allow";
+    b.addEventListener("click", () => {
+      window.mock.choiceMenuClicks = (window.mock.choiceMenuClicks || 0) + 1;
+      window.mock.choiceMenuPicked = name;
+      for (const x of buttons) x.disabled = true;
+    });
+    group.append(b);
+    return b;
+  });
+  conv.append(group);
+};
 const overlay = () => {
   let o = document.getElementById("overlay");
   if (!o) { o = document.createElement("div"); o.id = "overlay"; document.body.append(o); }

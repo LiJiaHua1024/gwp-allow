@@ -73,6 +73,15 @@ try {
   await mock("allow", "", "允许", "zh");
   ok("clicks a Chinese Allow button labelled only by aria-label", await waitFor(() => disabled("zh"), 5000), appLog.slice(-800));
 
+  await mock("allowChoiceMenu");
+  ok("new permission menu: picks Allow for this chat",
+    await waitFor(() => js("window.mock.choiceMenuPicked === 'Allow for this chat' && window.mock.choiceMenuClicks === 1"), 5000) &&
+    await waitFor(() => js("!!document.querySelector('button[data-tag=\"forchat\"]')?.disabled"), 5000), appLog.slice(-800));
+
+  await mock("allow", "Don't allow", null, "dont-alone");
+  await sleep(600);
+  ok("never clicks a solitary Don't allow button", !(await disabled("dont-alone")), appLog.slice(-800));
+
   const clicksBefore = await js("window.mock.allowClicks");
   await mock("allow", "Allow", null, "disabled", true);
   await sleep(600);
