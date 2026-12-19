@@ -14,7 +14,7 @@ Extracted from GWP (Gemini Work Pilot), it keeps only the auto-click behavior—
 - **Break reminders**: Dismisses "take a break" / "休息一下" modal dialogs that contain only a single `Got it` / `知道了` button. Other multi-button confirmation or decision dialogs are left untouched.
 - **Background keep-alive**: Launches the browser with background throttling disabled and overrides `visibilityState` / `hidden` in-page so background tabs keep rendering.
 - **Clean exit**: On `Ctrl-C` (`SIGINT`) or `SIGTERM`, removes the injected observer and page script before disconnecting CDP, leaving the browser window and profile intact.
-- **Auto-discover new conversations (`--discover`, off by default)**: Reads the Gemini sidebar's recent conversation list every 20 seconds; a new conversation within the top 15 recent items opens in this browser so auto-approval handles it too. Old unseen conversations are not opened; to limit memory, at most 5 conversation tabs are kept and idle auto-opened tabs are closed after 30 minutes when over the cap.
+- **Auto-discover new conversations (`--discover`, off by default)**: Reads the Gemini sidebar's recent conversation list every 20 seconds; a new conversation within the top 15 recent items opens in this browser so auto-approval handles it too. Old unseen conversations are not opened. To limit memory, 5 conversation tabs is the target cap, but a newly appearing or reopened tab is never closed for 30 minutes, and a page still loading is never closed; only fully loaded auto-opened tabs with no pending approval and 30 minutes of idle time are reclaimed when over the cap.
 
 ## Usage
 

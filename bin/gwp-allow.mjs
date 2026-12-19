@@ -104,7 +104,7 @@ const DISCOVER_POLL_MS = 20000;
 const DISCOVER_TOP_WINDOW = 15;
 const DISCOVER_MAX_CONV_TABS = 5;
 const DISCOVER_CLOSE_IDLE_MS = 30 * 60 * 1000;
-const discovery = { seen: null, opened: new Map() };
+const discovery = { seen: null, opened: new Map(), tabs: new Map() };
 const convIdOf = (url) => { const m = typeof url === "string" && url.match(/\/app\/([\w-]+)/); return m ? m[1] : null; };
 const tabsUrl = (p) => `http://127.0.0.1:${opts.port}${p}`;
 const pages = new Map(); // targetId -> page
@@ -252,19 +252,23 @@ async function discoverStep() {
     for (const it of ignored) log(`ignored old unseen conversation ${it.id} (outside top ${DISCOVER_TOP_WINDOW})`);
   }
   const convPages = targets.filter((t) => convIdOf(t.url));
+  for (const t of convPages) {
+    if (!discovery.tabs.has(t.id)) discovery.tabs.set(t.id, { firstSeenAt: Date.now() });
+  }
   if (convPages.length <= DISCOVER_MAX_CONV_TABS) return;
+  const effectiveAt = (x) => Math.max(discovery.opened.get(x.id).at, (discovery.tabs.get(x.t.id) || {}).firstSeenAt || 0);
   const auto = convPages
     .map((t) => ({ t, id: convIdOf(t.url) }))
     .filter((x) => discovery.opened.has(x.id))
-    .sort((a, b) => discovery.opened.get(a.id).at - discovery.opened.get(b.id).at);
+    .sort((a, b) => effectiveAt(a) - effectiveAt(b));
   let count = convPages.length;
   for (const x of auto) {
     if (count <= DISCOVER_MAX_CONV_TABS) break;
-    const openedAt = discovery.opened.get(x.id).at;
-    const prefilters = shouldCloseAutoTab({ totalConvTabs: count, maxConvTabs: DISCOVER_MAX_CONV_TABS, openedAt, now: Date.now(), idleMs: DISCOVER_CLOSE_IDLE_MS, busy: false, allow: false });
+    const openedAt = effectiveAt(x);
+    const prefilters = shouldCloseAutoTab({ totalConvTabs: count, maxConvTabs: DISCOVER_MAX_CONV_TABS, openedAt, now: Date.now(), idleMs: DISCOVER_CLOSE_IDLE_MS, busy: false, allow: false, loading: false });
     if (!prefilters) continue;
     const info = await tabIdleInfo(x.t, pages.get(x.t.id));
-    if (!shouldCloseAutoTab({ totalConvTabs: count, maxConvTabs: DISCOVER_MAX_CONV_TABS, openedAt, now: Date.now(), idleMs: DISCOVER_CLOSE_IDLE_MS, busy: !!info.busy, allow: !!info.allow })) continue;
+    if (!shouldCloseAutoTab({ totalConvTabs: count, maxConvTabs: DISCOVER_MAX_CONV_TABS, openedAt, now: Date.now(), idleMs: DISCOVER_CLOSE_IDLE_MS, busy: !!info.busy, allow: !!info.allow, loading: !!info.loading })) continue;
     try {
       await fetch(tabsUrl("/json/close/" + x.t.id));
       count--;

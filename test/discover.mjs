@@ -34,7 +34,8 @@ test('closes only over-cap idle auto-opened tab', () => {
   assert.equal(shouldCloseAutoTab({ ...base, totalConvTabs: 5 }), false);
   assert.equal(shouldCloseAutoTab({ ...base, busy: true }), false);
   assert.equal(shouldCloseAutoTab({ ...base, allow: true }), false);
-  assert.equal(shouldCloseAutoTab({ ...base, totalConvTabs: 7, now: 1000 }), true);
+  assert.equal(shouldCloseAutoTab({ ...base, totalConvTabs: 7, now: 1000 }), false);
   assert.equal(shouldCloseAutoTab({ ...base, totalConvTabs: 6, now: 1000 }), false);
+  assert.equal(shouldCloseAutoTab({ ...base, loading: true }), false);
 });
 console.log(`\n${passed} passed`);
