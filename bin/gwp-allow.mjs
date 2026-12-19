@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listTargets, connect, sleep } from "../src/cdp.mjs";
 import { findChrome, launchBrowser } from "../src/chrome.mjs";
+import { SIDEBAR_EXPR, TAB_INFO_EXPR, planDiscovery, shouldCloseAutoTab } from "../src/discover.mjs";
 
 const PKG = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const PAGE_AGENT_TEMPLATE = fs.readFileSync(new URL("../src/page-agent.js", import.meta.url), "utf8");
@@ -25,6 +26,10 @@ Options:
   --poll <ms>          Poll interval in milliseconds (default: 3000)
   --url-match <text>   URL substring of tabs to watch (default: gemini.google.com/app).
                        One conversation only: --url-match "gemini.google.com/app/<id>"
+  --discover           Watch the Gemini sidebar for newly opened conversations and open
+                       them in this browser so they are auto-approved too. Old unseen
+                       conversations are not opened; idle auto-opened tabs are closed
+                       when over the limit (5 conversation tabs, idle 30 min).
   -h, --help           Show this help
   -v, --version        Show version
 
@@ -49,6 +54,7 @@ function parseArgs(argv) {
     headless: false,
     launch: true,
     urlMatch: "gemini.google.com/app",
+    discover: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -81,6 +87,7 @@ function parseArgs(argv) {
       }
       case "--headless": opts.headless = true; break;
       case "--no-launch": opts.launch = false; break;
+      case "--discover": opts.discover = true; break;
       default: die(`unknown option: ${a}\n\n${HELP}`);
     }
   }
@@ -93,6 +100,13 @@ if (pageAgent === PAGE_AGENT_TEMPLATE) die("internal error: page agent template 
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const matches = (url) => typeof url === "string" && url.includes(opts.urlMatch);
+const DISCOVER_POLL_MS = 20000;
+const DISCOVER_TOP_WINDOW = 15;
+const DISCOVER_MAX_CONV_TABS = 5;
+const DISCOVER_CLOSE_IDLE_MS = 30 * 60 * 1000;
+const discovery = { seen: null, opened: new Map() };
+const convIdOf = (url) => { const m = typeof url === "string" && url.match(/\/app\/([\w-]+)/); return m ? m[1] : null; };
+const tabsUrl = (p) => `http://127.0.0.1:${opts.port}${p}`;
 const pages = new Map(); // targetId -> page
 const attaching = new Set();
 let scanning = false;
@@ -191,6 +205,74 @@ async function tick(page) {
   }
 }
 
+async function readSidebar() {
+  let best = [];
+  for (const p of pages.values()) {
+    if (stopping) break;
+    try {
+      const items = JSON.parse((await p.s.eval(SIDEBAR_EXPR)) || "[]");
+      if (Array.isArray(items) && items.length > best.length) best = items;
+    } catch {}
+  }
+  return best;
+}
+
+async function tabIdleInfo(t, attached) {
+  if (attached) {
+    try { return JSON.parse((await attached.s.eval(TAB_INFO_EXPR)) || "{}"); } catch { return { busy: true, allow: true }; }
+  }
+  let s;
+  try {
+    s = await connect(t.webSocketDebuggerUrl);
+    return JSON.parse((await s.eval(TAB_INFO_EXPR)) || "{}");
+  } catch { return { busy: true, allow: true }; }
+  finally { try { s && s.close(); } catch {} }
+}
+
+async function discoverStep() {
+  if (!pages.size) return;
+  const items = await readSidebar();
+  if (!items.length) return;
+  const targets = await listTargets(opts.port);
+  const openIds = new Set(targets.map((t) => convIdOf(t.url)).filter(Boolean));
+  if (!discovery.seen) {
+    discovery.seen = new Set(items.map((x) => x.id));
+    log(`discover baseline ${discovery.seen.size} conversations`);
+  } else {
+    const { nextSeen, toOpen, ignored } = planDiscovery(discovery.seen, items, openIds, DISCOVER_TOP_WINDOW);
+    discovery.seen = nextSeen;
+    for (const it of toOpen) {
+      try {
+        await fetch(tabsUrl("/json/new?" + encodeURIComponent(GEMINI_URL + "/" + it.id)), { method: "PUT" });
+        discovery.opened.set(it.id, { at: Date.now(), title: it.title });
+        log(`discovered new conversation ${it.id} "${it.title}" -> opened`);
+        await sleep(200);
+      } catch (e) { log(`open discovered ${it.id} failed: ${e.message}`); }
+    }
+    for (const it of ignored) log(`ignored old unseen conversation ${it.id} (outside top ${DISCOVER_TOP_WINDOW})`);
+  }
+  const convPages = targets.filter((t) => convIdOf(t.url));
+  if (convPages.length <= DISCOVER_MAX_CONV_TABS) return;
+  const auto = convPages
+    .map((t) => ({ t, id: convIdOf(t.url) }))
+    .filter((x) => discovery.opened.has(x.id))
+    .sort((a, b) => discovery.opened.get(a.id).at - discovery.opened.get(b.id).at);
+  let count = convPages.length;
+  for (const x of auto) {
+    if (count <= DISCOVER_MAX_CONV_TABS) break;
+    const openedAt = discovery.opened.get(x.id).at;
+    const prefilters = shouldCloseAutoTab({ totalConvTabs: count, maxConvTabs: DISCOVER_MAX_CONV_TABS, openedAt, now: Date.now(), idleMs: DISCOVER_CLOSE_IDLE_MS, busy: false, allow: false });
+    if (!prefilters) continue;
+    const info = await tabIdleInfo(x.t, pages.get(x.t.id));
+    if (!shouldCloseAutoTab({ totalConvTabs: count, maxConvTabs: DISCOVER_MAX_CONV_TABS, openedAt, now: Date.now(), idleMs: DISCOVER_CLOSE_IDLE_MS, busy: !!info.busy, allow: !!info.allow })) continue;
+    try {
+      await fetch(tabsUrl("/json/close/" + x.t.id));
+      count--;
+      log(`closed idle auto-opened tab ${x.id} (conv tabs now ${count})`);
+    } catch {}
+  }
+}
+
 async function shutdown(code = 0) {
   if (stopping) { process.exit(code); return; }
   stopping = true;
@@ -237,9 +319,14 @@ async function main() {
     }
   }
   log(`watching tabs matching "${opts.urlMatch}" on CDP :${opts.port}`);
+  let lastDiscoverAt = 0;
   while (!stopping) {
     await scan();
     for (const p of pages.values()) tick(p);
+    if (opts.discover && Date.now() - lastDiscoverAt >= DISCOVER_POLL_MS) {
+      lastDiscoverAt = Date.now();
+      try { await discoverStep(); } catch (e) { log(`discover error: ${e.message}`); }
+    }
     await sleep(opts.pollMs);
   }
 }

@@ -14,6 +14,7 @@
 - **休息提示**：当出现「休息一下 / take a break」模态框且仅含单个「知道了 / Got it」按钮时自动关闭；包含多个按钮的确认或决策弹窗保持不动。
 - **后台保活**：启动浏览器时默认关闭后台标签页节流，并在页内覆盖 `visibilityState` 与 `hidden`，避免切到后台后停止渲染。
 - **退出清理**：按 `Ctrl-C` 或收到 `SIGTERM` 时移除页内注入脚本与监听并断开 CDP，保留浏览器窗口及登录态。
+- **自动发现新会话（`--discover`，默认关闭）**：每 20 秒读取 Gemini 侧边栏的最近会话列表；新会话出现在置顶区之后的前 15 项内时，在本浏览器打开该对话，让自动批准逻辑一并接管。不会打开侧边栏里的旧会话；为控制内存，最多保留 5 个会话标签页，自动打开且空闲超过 30 分钟的标签页在超过上限时会被关闭。
 
 ## 使用
 
@@ -51,6 +52,7 @@ node bin/gwp-allow.mjs --no-launch
 | `--no-launch` | 关闭 | 仅附着已有浏览器，未检测到时直接退出 |
 | `--poll <ms>` | `3000` | 标签页扫描与状态轮询间隔（最小 `100`；页内变更由 `MutationObserver` 以 100 ms 防抖触发） |
 | `--url-match <text>` | `gemini.google.com/app` | 监听标签页的 URL 子串匹配条件 |
+| `--discover` | 关闭 | 从侧边栏发现新会话并在本浏览器打开（需配合默认 `/app` 监听使用） |
 | `-h`, `--help` / `-v`, `--version` | - | 显示帮助或版本号 |
 | `CHROME_PATH` | 自动探测 | 指定 Chrome / Chromium / Edge 可执行文件路径 |
 | `GWP_ALLOW_PROFILE` | `~/.gwp-allow/chrome-profile` | 覆盖默认 profile 目录 |

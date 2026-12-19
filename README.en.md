@@ -9,10 +9,12 @@ Extracted from GWP (Gemini Work Pilot), it keeps only the auto-click behavior—
 ## Behavior
 
 - **Auto-approve**: Finds enabled buttons whose text or `aria-label` is `Allow` or `允许` on matching tabs, clicking the last one when multiple are present.
+- **Permission popup (2026-12-17 style)**: For the three-button prompt "Don't allow / 不允许", "Allow once / 允许一次", "Allow for this chat / 在此对话中允许", always prefers "Allow for this chat / 在此对话中允许"; legacy single "Allow / 允许" next; "Allow once / 允许一次" only as a last resort; never clicks "Don't allow / 不允许".
 - **Choice cards**: When a card with an enabled `Submit` / `提交` button and at least two options appears, selects the option marked `Recommended` / `推荐` / `默认` (or the first option if unmarked) and submits.
 - **Break reminders**: Dismisses "take a break" / "休息一下" modal dialogs that contain only a single `Got it` / `知道了` button. Other multi-button confirmation or decision dialogs are left untouched.
 - **Background keep-alive**: Launches the browser with background throttling disabled and overrides `visibilityState` / `hidden` in-page so background tabs keep rendering.
 - **Clean exit**: On `Ctrl-C` (`SIGINT`) or `SIGTERM`, removes the injected observer and page script before disconnecting CDP, leaving the browser window and profile intact.
+- **Auto-discover new conversations (`--discover`, off by default)**: Reads the Gemini sidebar's recent conversation list every 20 seconds; a new conversation within the top 15 recent items opens in this browser so auto-approval handles it too. Old unseen conversations are not opened; to limit memory, at most 5 conversation tabs are kept and idle auto-opened tabs are closed after 30 minutes when over the cap.
 
 ## Usage
 
@@ -50,6 +52,7 @@ On Linux servers without a display, the tool tries `xvfb-run` first and falls ba
 | `--no-launch` | off | Only attach to an existing browser; exit if unreachable |
 | `--poll <ms>` | `3000` | Tab scan and status poll interval in ms (min `100`; in-page clicks are triggered by a `MutationObserver` with 100 ms debounce) |
 | `--url-match <text>` | `gemini.google.com/app` | URL substring filter for watched tabs |
+| `--discover` | off | Discover new conversations from the sidebar and open them here (with default `/app` watching) |
 | `-h`, `--help` / `-v`, `--version` | - | Show help or version |
 | `CHROME_PATH` | auto-detected | Path to the Chrome / Chromium / Edge executable |
 | `GWP_ALLOW_PROFILE` | `~/.gwp-allow/chrome-profile` | Override the default profile directory |
