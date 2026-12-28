@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listTargets, connect, sleep } from "../src/cdp.mjs";
 import { findChrome, launchBrowser } from "../src/chrome.mjs";
-import { SIDEBAR_EXPR, TAB_INFO_EXPR, planDiscovery, shouldCloseAutoTab } from "../src/discover.mjs";
+import { SIDEBAR_EXPR, TAB_INFO_EXPR, normalizeDiscoveryState, planDiscoveryActions } from "../src/discover.mjs";
 
 const PKG = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const PAGE_AGENT_TEMPLATE = fs.readFileSync(new URL("../src/page-agent.js", import.meta.url), "utf8");
@@ -28,8 +28,10 @@ Options:
                        One conversation only: --url-match "gemini.google.com/app/<id>"
   --discover           Watch the Gemini sidebar for newly opened conversations and open
                        them in this browser so they are auto-approved too. Old unseen
-                       conversations are not opened; idle auto-opened tabs are closed
-                       when over the limit (5 conversation tabs, idle 30 min).
+                       conversations are not opened and already-open conversations are
+                       never opened twice; extra duplicate tabs are closed immediately.
+                       The newest 5 conversations stay active and older idle auto-opened
+                       tabs are closed (idle 30 min).
   -h, --help           Show this help
   -v, --version        Show version
 
@@ -104,7 +106,38 @@ const DISCOVER_POLL_MS = 20000;
 const DISCOVER_TOP_WINDOW = 15;
 const DISCOVER_MAX_CONV_TABS = 5;
 const DISCOVER_CLOSE_IDLE_MS = 30 * 60 * 1000;
-const discovery = { seen: null, opened: new Map(), tabs: new Map() };
+const DISCOVERY_STATE_FILE = path.join(os.homedir(), ".gwp-allow", "discovery-state.json");
+function loadDiscoveryState() {
+  try { return normalizeDiscoveryState(JSON.parse(fs.readFileSync(DISCOVERY_STATE_FILE, "utf8"))); }
+  catch { return null; }
+}
+function saveDiscoveryState(st) {
+  const tmp = DISCOVERY_STATE_FILE + "." + process.pid + ".tmp";
+  try {
+    fs.mkdirSync(path.dirname(DISCOVERY_STATE_FILE), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(st));
+    fs.renameSync(tmp, DISCOVERY_STATE_FILE);
+  } catch (e) {
+    log("failed to persist discovery state (kept in memory):", e.message);
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+}
+let discoveryState = loadDiscoveryState();
+async function closeTabTarget(targetId) {
+  const url = tabsUrl("/json/close/" + encodeURIComponent(targetId));
+  const req = (async () => {
+    let r = await fetch(url, { method: "GET" });
+    if (r.status === 405) r = await fetch(url, { method: "PUT" });
+    return r.ok;
+  })();
+  return Promise.race([req, sleep(8000).then(() => false)]).catch(() => false);
+}
+async function openTabUrl(url) {
+  return Promise.race([
+    fetch(tabsUrl("/json/new?" + encodeURIComponent(url)), { method: "PUT", signal: AbortSignal.timeout(10000) }).then((r) => r.ok),
+    sleep(12000).then(() => false),
+  ]).catch(() => false);
+}
 const convIdOf = (url) => { const m = typeof url === "string" && url.match(/\/app\/([\w-]+)/); return m ? m[1] : null; };
 const tabsUrl = (p) => `http://127.0.0.1:${opts.port}${p}`;
 const pages = new Map(); // targetId -> page
@@ -144,6 +177,27 @@ async function scan() {
     const live = new Set(targets.map((t) => t.id));
     for (const [id, p] of pages) {
       if (!live.has(id) || p.s.closed) { p.s.close(); pages.delete(id); log(`detached ${id}`); }
+    }
+    // Never attach/poll multiple tabs of the same conversation: keep the already-attached one.
+    const byConv = new Map();
+    for (const t of targets) {
+      if (!matches(t.url)) continue;
+      const c = convIdOf(t.url);
+      if (!c) continue;
+      if (!byConv.has(c)) byConv.set(c, []);
+      byConv.get(c).push(t);
+    }
+    for (const [conv, group] of byConv) {
+      if (group.length < 2) continue;
+      const keeper = group.find((t) => pages.has(t.id)) || group[0];
+      for (const t of group) {
+        if (t.id === keeper.id) continue;
+        if (await closeTabTarget(t.id)) {
+          const p = pages.get(t.id);
+          if (p) { p.s.close(); pages.delete(t.id); }
+          log(`closed duplicate conversation tab ${t.id} (${conv})`);
+        }
+      }
     }
     const matching = targets.filter((t) => matches(t.url));
     if (!matching.length && pages.size === 0 && !hintedNoTabs) {
@@ -230,50 +284,57 @@ async function tabIdleInfo(t, attached) {
 }
 
 async function discoverStep() {
-  if (!pages.size) return;
+  if (!pages.size && !discoveryState) return;
   const items = await readSidebar();
   if (!items.length) return;
   const targets = await listTargets(opts.port);
-  const openIds = new Set(targets.map((t) => convIdOf(t.url)).filter(Boolean));
-  if (!discovery.seen) {
-    discovery.seen = new Set(items.map((x) => x.id));
-    log(`discover baseline ${discovery.seen.size} conversations`);
-  } else {
-    const { nextSeen, toOpen, ignored } = planDiscovery(discovery.seen, items, openIds, DISCOVER_TOP_WINDOW);
-    discovery.seen = nextSeen;
-    for (const it of toOpen) {
-      try {
-        await fetch(tabsUrl("/json/new?" + encodeURIComponent(GEMINI_URL + "/" + it.id)), { method: "PUT" });
-        discovery.opened.set(it.id, { at: Date.now(), title: it.title });
-        log(`discovered new conversation ${it.id} "${it.title}" -> opened`);
-        await sleep(200);
-      } catch (e) { log(`open discovered ${it.id} failed: ${e.message}`); }
+  if (!discoveryState) {
+    discoveryState = normalizeDiscoveryState({ seen: items.map((x) => x.id) });
+    saveDiscoveryState(discoveryState);
+    log(`discover baseline ${discoveryState.seen.length} conversations`);
+    return;
+  }
+  const convTabs = targets.filter((t) => convIdOf(t.url));
+  const countByConv = new Map();
+  for (const t of convTabs) {
+    const c = convIdOf(t.url);
+    countByConv.set(c, (countByConv.get(c) || 0) + 1);
+  }
+  const ordered = [];
+  const seenC = new Set();
+  for (const it of items) if (countByConv.has(it.id) && !seenC.has(it.id)) { seenC.add(it.id); ordered.push(it.id); }
+  for (const c of countByConv.keys()) if (!seenC.has(c)) { seenC.add(c); ordered.push(c); }
+  const protectedSet = new Set(ordered.slice(0, DISCOVER_MAX_CONV_TABS));
+  const infoById = {};
+  for (const t of convTabs) {
+    const c = convIdOf(t.url);
+    if (!protectedSet.has(c) || countByConv.get(c) > 1) {
+      if ((discoveryState.opened && c in discoveryState.opened) || countByConv.get(c) > 1) {
+        infoById[t.id] = await tabIdleInfo(t, pages.get(t.id));
+      }
     }
-    for (const it of ignored) log(`ignored old unseen conversation ${it.id} (outside top ${DISCOVER_TOP_WINDOW})`);
   }
-  const convPages = targets.filter((t) => convIdOf(t.url));
-  for (const t of convPages) {
-    if (!discovery.tabs.has(t.id)) discovery.tabs.set(t.id, { firstSeenAt: Date.now() });
+  const plan = planDiscoveryActions({
+    items, targets, state: discoveryState, infoById, now: Date.now(),
+    opts: { topWindow: DISCOVER_TOP_WINDOW, maxConvTabs: DISCOVER_MAX_CONV_TABS, closeIdleMs: DISCOVER_CLOSE_IDLE_MS },
+  });
+  discoveryState = plan.state;
+  saveDiscoveryState(discoveryState);
+
+  for (const p of plan.planOpens) {
+    // Re-check live tabs immediately before opening so concurrent runs cannot duplicate.
+    const live = await listTargets(opts.port).catch(() => []);
+    if (live.some((t) => convIdOf(t.url) === p.id)) { log(`skip open (tab already open): ${p.id}`); continue; }
+    if (await openTabUrl(GEMINI_URL + "/" + p.id)) {
+      log(p.isNew ? `discovered new conversation ${p.id} "${p.title}" -> opened` : `reopened active conversation ${p.id} -> opened`);
+    } else {
+      log(`open discovered ${p.id} failed`);
+    }
+    await sleep(1500);
   }
-  if (convPages.length <= DISCOVER_MAX_CONV_TABS) return;
-  const effectiveAt = (x) => Math.max(discovery.opened.get(x.id).at, (discovery.tabs.get(x.t.id) || {}).firstSeenAt || 0);
-  const auto = convPages
-    .map((t) => ({ t, id: convIdOf(t.url) }))
-    .filter((x) => discovery.opened.has(x.id))
-    .sort((a, b) => effectiveAt(a) - effectiveAt(b));
-  let count = convPages.length;
-  for (const x of auto) {
-    if (count <= DISCOVER_MAX_CONV_TABS) break;
-    const openedAt = effectiveAt(x);
-    const prefilters = shouldCloseAutoTab({ totalConvTabs: count, maxConvTabs: DISCOVER_MAX_CONV_TABS, openedAt, now: Date.now(), idleMs: DISCOVER_CLOSE_IDLE_MS, busy: false, allow: false, loading: false });
-    if (!prefilters) continue;
-    const info = await tabIdleInfo(x.t, pages.get(x.t.id));
-    if (!shouldCloseAutoTab({ totalConvTabs: count, maxConvTabs: DISCOVER_MAX_CONV_TABS, openedAt, now: Date.now(), idleMs: DISCOVER_CLOSE_IDLE_MS, busy: !!info.busy, allow: !!info.allow, loading: !!info.loading })) continue;
-    try {
-      await fetch(tabsUrl("/json/close/" + x.t.id));
-      count--;
-      log(`closed idle auto-opened tab ${x.id} (conv tabs now ${count})`);
-    } catch {}
+  for (const tid of plan.closeTargetIds) {
+    if (await closeTabTarget(tid)) log(`closed idle/duplicate auto-opened tab ${tid}`);
+    await sleep(300);
   }
 }
 

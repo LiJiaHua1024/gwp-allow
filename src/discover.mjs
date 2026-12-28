@@ -25,3 +25,115 @@ export function shouldCloseAutoTab({ totalConvTabs, maxConvTabs, openedAt, now, 
   if (now - openedAt < idleMs) return false;
   return true;
 }
+
+export const DEFAULT_DISCOVER_OPTS = {
+  topWindow: 15,
+  maxConvTabs: 5,
+  closeIdleMs: 30 * 60000,
+  reopenCooldownMs: 20 * 60000,
+  reopenTopK: 4,
+  maxOpensPerCycle: 3,
+};
+
+export function normalizeDiscoveryState(raw) {
+  const st = raw && typeof raw === 'object' ? raw : {};
+  return {
+    seen: Array.isArray(st.seen) ? st.seen.filter((x) => typeof x === 'string') : [],
+    opened: st.opened && typeof st.opened === 'object' ? { ...st.opened } : {},
+    autoClosed: st.autoClosed && typeof st.autoClosed === 'object' ? { ...st.autoClosed } : {},
+    tabs: st.tabs && typeof st.tabs === 'object' ? { ...st.tabs } : {},
+  };
+}
+
+// Pure planner for discovery + cleanup. Never mutates inputs.
+// Invariants:
+//  - a conversation that already has an open tab (or is scheduled this round) is never opened again
+//  - extra duplicate tabs of the same conversation are scheduled to close immediately
+//  - the newest maxConvTabs distinct conversations stay active; older auto-opened tabs close only when idle
+//  - a conversation closed by us is only auto-reopened after cooldown and back in top reopenTopK
+export function planDiscoveryActions({ items = [], targets = [], state: rawState, infoById = {}, now = Date.now(), opts = {} }) {
+  const o = { ...DEFAULT_DISCOVER_OPTS, ...opts };
+  const state = normalizeDiscoveryState(rawState);
+  const seenSet = new Set(state.seen);
+  const convIdOf = (url) => { const m = typeof url === 'string' && url.match(/\/app\/([\w-]+)/); return m ? m[1] : null; };
+
+  const byConv = new Map();
+  for (const t of targets || []) {
+    if (!t || typeof t.id !== 'string') continue;
+    const conv = convIdOf(t.url);
+    if (!conv) continue;
+    if (!byConv.has(conv)) byConv.set(conv, []);
+    byConv.get(conv).push(t);
+  }
+
+  const nextTabs = {};
+  for (const group of byConv.values()) {
+    for (const t of group) nextTabs[t.id] = state.tabs[t.id] || { firstSeenAt: now };
+  }
+  state.tabs = nextTabs;
+
+  const planOpens = [];
+  const scheduled = new Set();
+  const limit = Math.min(items.length, o.topWindow);
+  for (let idx = 0; idx < limit; idx++) {
+    if (planOpens.length >= o.maxOpensPerCycle) break;
+    const item = items[idx];
+    if (!item || typeof item.id !== 'string' || !/^[\w-]{1,80}$/.test(item.id)) continue;
+    if (byConv.has(item.id) || scheduled.has(item.id)) continue;
+    if (!seenSet.has(item.id)) {
+      seenSet.add(item.id);
+      state.seen.push(item.id);
+      scheduled.add(item.id);
+      state.opened[item.id] = { at: now, title: item.title || '' };
+      planOpens.push({ id: item.id, title: item.title || '', isNew: true });
+    } else {
+      const lastClosed = Number(state.autoClosed[item.id] || 0);
+      if (lastClosed > 0 && idx < o.reopenTopK && now - lastClosed >= o.reopenCooldownMs) {
+        scheduled.add(item.id);
+        state.opened[item.id] = { at: now, title: item.title || '' };
+        planOpens.push({ id: item.id, title: item.title || '', isNew: false });
+      }
+    }
+  }
+
+  const closeSet = new Set();
+  const closeAllOfConv = new Set();
+  for (const group of byConv.values()) {
+    if (group.length < 2) continue;
+    for (const t of group.slice(1)) closeSet.add(t.id);
+  }
+
+  const recency = [];
+  const recSeen = new Set();
+  for (const item of items) {
+    if (byConv.has(item.id) && !recSeen.has(item.id)) { recSeen.add(item.id); recency.push(item.id); }
+  }
+  const restConvs = [...byConv.keys()].filter((c) => !recSeen.has(c)).sort((a, b) => {
+    const ta = Number(state.opened[a]?.at || state.tabs[byConv.get(a)[0].id]?.firstSeenAt || 0);
+    const tb = Number(state.opened[b]?.at || state.tabs[byConv.get(b)[0].id]?.firstSeenAt || 0);
+    return tb - ta;
+  });
+  for (const c of restConvs) { recSeen.add(c); recency.push(c); }
+  const protectedNewest = new Set(recency.slice(0, o.maxConvTabs));
+
+  for (const conv of recency) {
+    if (protectedNewest.has(conv) || !(conv in state.opened)) continue;
+    const group = byConv.get(conv) || [];
+    for (const t of group) {
+      if (closeSet.has(t.id)) continue;
+      const info = infoById[t.id];
+      if (!info || info.loading || info.busy || info.allow) continue;
+      const effectiveAt = Math.max(Number(state.opened[conv]?.at || 0), Number(state.tabs[t.id]?.firstSeenAt || 0));
+      if (now - effectiveAt < o.closeIdleMs) continue;
+      closeSet.add(t.id);
+    }
+    if (group.length && group.every((t) => closeSet.has(t.id))) closeAllOfConv.add(conv);
+  }
+
+  for (const conv of closeAllOfConv) state.autoClosed[conv] = now;
+  for (const [c, ts] of Object.entries(state.autoClosed)) {
+    if (now - Number(ts || 0) > 24 * 3600 * 1000) delete state.autoClosed[c];
+  }
+
+  return { planOpens, closeTargetIds: [...closeSet], state };
+}
