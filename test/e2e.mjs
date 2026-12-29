@@ -59,7 +59,8 @@ const disabled = (tag) => js(`!!document.querySelector('button[data-tag="${tag}"
 await waitFor(() => js("typeof window.mock?.allow === 'function'"), 10000);
 
 let appLog = "";
-const app = spawn(process.execPath, [BIN, "--port", String(CDP), "--url-match", `${PORT}/app`, "--no-launch", "--poll", "150"],
+const app = spawn(process.execPath, [BIN, "--port", String(CDP), "--url-match", `${PORT}/app`, "--no-launch", "--poll", "150",
+  "--net-stall-ms", "800", "--skeleton-reload-ms", "600", "--silent-reload-ms", "0"],
   { stdio: ["ignore", "pipe", "pipe"] });
 app.stdout.on("data", (b) => { appLog += b; });
 app.stderr.on("data", (b) => { appLog += b; });
@@ -131,6 +132,22 @@ try {
     !(await js3("!!(window.__gwpAllow && window.__gwpAllow.snapshot)")),
     appLog.slice(-500));
   s3.close();
+
+  // 死流检测：卡住时只刷新同一标签页，不发送任何消息
+  const loadsBefore = await js("window.mock.loads()");
+  await mock("removeComposer");
+  ok("skeleton: reloads a tab without composer",
+    await waitFor(() => js("window.mock.loads() > " + loadsBefore) && /no composer/.test(appLog), 6000), appLog.slice(-800));
+  ok("skeleton: page agent re-injected after reload",
+    await waitFor(() => js("!!(window.__gwpAllow && window.__gwpAllow.snapshot)"), 5000), appLog.slice(-500));
+
+  const loadsBefore2 = await js("window.mock.loads()");
+  await mock("busy");
+  await mock("stream");
+  ok("net-stall: reloads a busy tab with dead stream",
+    await waitFor(() => js("window.mock.loads() > " + loadsBefore2) && /network stream dead/.test(appLog), 8000), appLog.slice(-800));
+  ok("net-stall: page agent re-injected after reload",
+    await waitFor(() => js("!!(window.__gwpAllow && window.__gwpAllow.snapshot)"), 5000), appLog.slice(-500));
 
  ok("logs approvals", /approved/.test(appLog), appLog.slice(-500));
 

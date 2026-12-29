@@ -2,7 +2,7 @@
 // 由 bin/gwp-allow.mjs 通过 CDP 注入。/*MATCH*/null 会在注入前换成一个 URL 子串，
 // 用来确认当前页仍是目标页面（避免标签页被导航去别的网站后还在乱点）。
 (() => {
-  const VERSION = 4;
+  const VERSION = 5;
   const MATCH = /*MATCH*/null;
   const prev = window.__gwpAllow;
   if (prev && prev.version === VERSION) return;
@@ -10,7 +10,7 @@
   else if (prev && prev.observer) prev.observer.disconnect();
 
   const st = { version: VERSION, approved: 0, choices: 0, lastChoice: "", lastClickAt: 0, lastChoiceAt: 0,
-    observer: null, breaksDismissed: 0, lastBreakAt: 0, lastBreakText: "", sweepTimer: null, choiceTimer: null,
+    lastDomChange: Date.now(), observer: null, breaksDismissed: 0, lastBreakAt: 0, lastBreakText: "", sweepTimer: null, choiceTimer: null,
     disposed: false };
   window.__gwpAllow = st;
   const onTarget = () => !MATCH || location.href.includes(MATCH);
@@ -146,17 +146,23 @@
   const hasSignIn = () => Array.from(document.querySelectorAll("a,button"))
     .some((e) => ["登录", "Sign in"].includes(text(e)));
 
-  st.snapshot = () => ({
-    version: VERSION,
-    url: location.href,
-    approved: st.approved,
-    pending: allowButtons().length,
-    choicePending: !!choiceCard(),
-    choices: st.choices,
-    lastChoice: st.lastChoice,
-    breaksDismissed: st.breaksDismissed,
-    loginLost: !hasComposer() && hasSignIn(),
-  });
+  st.snapshot = () => {
+    const btns = Array.from(document.querySelectorAll("button"));
+    return {
+      version: VERSION,
+      url: location.href,
+      approved: st.approved,
+      pending: allowButtons().length,
+      choicePending: !!choiceCard(),
+      choices: st.choices,
+      lastChoice: st.lastChoice,
+      breaksDismissed: st.breaksDismissed,
+      busy: btns.some((b) => /停止|Stop/.test(label(b))),
+      hasBox: hasComposer(),
+      loginLost: !hasComposer() && hasSignIn(),
+      domSilentMs: Date.now() - st.lastDomChange,
+    };
+  };
 
   const sweep = () => {
     if (st.disposed || !onTarget()) return;
@@ -176,7 +182,13 @@
   };
   const start = () => {
     if (st.disposed) return;
-    st.observer = new MutationObserver(scheduleSweep);
+    st.observer = new MutationObserver((records) => {
+      // Attribute-only changes (disabled/aria-disabled removed) must trigger Allow checks
+      // without falsely resetting lastDomChange.
+      if (records && records.length && records.every((r) => r.type === "attributes")) { scheduleSweep(); return; }
+      st.lastDomChange = Date.now();
+      scheduleSweep();
+    });
     st.observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "hidden"] });
     sweep();
   };

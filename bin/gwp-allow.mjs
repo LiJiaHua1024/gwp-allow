@@ -32,6 +32,14 @@ Options:
                        never opened twice; extra duplicate tabs are closed immediately.
                        The newest 5 conversations stay active and older idle auto-opened
                        tabs are closed (idle 30 min).
+  --net-stall-ms <ms>      Busy tab with no open stream request and no DOM change for this
+                       long: reload the same tab so Allow buttons render again (default
+                       180000, 0 disables). Never sends any message.
+  --silent-reload-ms <ms>  Busy tab with no activity at all for this long: reload the same
+                       tab (default 900000, 0 disables). Never sends any message.
+  --skeleton-reload-ms <ms> Tab without a composer (failed load / network blip) for this
+                       long: reload the same tab, at most 3 times per hour (default 90000,
+                       0 disables).
   -h, --help           Show this help
   -v, --version        Show version
 
@@ -57,6 +65,9 @@ function parseArgs(argv) {
     launch: true,
     urlMatch: "gemini.google.com/app/",
     discover: false,
+    netStallMs: 180000,
+    silentReloadMs: 900000,
+    skeletonReloadMs: 90000,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -90,6 +101,14 @@ function parseArgs(argv) {
       case "--headless": opts.headless = true; break;
       case "--no-launch": opts.launch = false; break;
       case "--discover": opts.discover = true; break;
+      case "--net-stall-ms": case "--silent-reload-ms": case "--skeleton-reload-ms": {
+        const n = Number(val());
+        if (!Number.isFinite(n) || n < 0) die(`${a} must be a non-negative number`);
+        if (a === "--net-stall-ms") opts.netStallMs = n;
+        else if (a === "--silent-reload-ms") opts.silentReloadMs = n;
+        else opts.skeletonReloadMs = n;
+        break;
+      }
       default: die(`unknown option: ${a}\n\n${HELP}`);
     }
   }
@@ -163,7 +182,24 @@ async function attach(target) {
     throw e;
   }
   if (stopping) { s.close(); return; }
-  const page = { id: target.id, s, scriptId, url: target.url, approved: 0, choices: 0, breaks: 0, loginWarned: false, ticking: false, lastError: null };
+  const page = { id: target.id, s, scriptId, url: target.url, approved: 0, choices: 0, breaks: 0, loginWarned: false, ticking: false, lastError: null,
+    lastActivity: Date.now(), skeletonSince: 0, skelReload: { attempts: [], lastAt: 0 },
+    net: { open: new Set(), lastAt: Date.now(), armed: false } };
+  // 网络层死流检测：Gemini 每轮都有打开的流请求（processSession / batchexecute）。
+  // 页面显示忙、但这类请求一个都没打开，且 DOM 也不动，就是流断了（批准卡不渲染这种）。
+  const STREAM = /processSession|batchexecute/;
+  s.on("Network.requestWillBeSent", (e) => {
+    const u = e.request && e.request.url ? e.request.url : "";
+    if (!STREAM.test(u)) return;
+    page.net.open.add(e.requestId);
+    page.net.armed = true; // 见过至少一条流请求后，才敢用"没有打开的流"判断死流
+    page.net.lastAt = Date.now();
+  });
+  s.on("Network.dataReceived", (e) => { if (page.net.open.has(e.requestId)) page.net.lastAt = Date.now(); });
+  const streamDone = (e) => { if (page.net.open.delete(e.requestId)) page.net.lastAt = Date.now(); };
+  s.on("Network.loadingFinished", streamDone);
+  s.on("Network.loadingFailed", streamDone);
+  await s.send("Network.enable").catch(() => {});
   pages.set(target.id, page);
   log(`attached ${target.id} ${target.url}`);
 }
@@ -234,10 +270,13 @@ async function tick(page) {
     }
     const snap = JSON.parse(raw);
     page.lastError = null;
+    const now = Date.now();
+    const prevApproved = page.approved;
     if (snap.approved > page.approved) {
       log(`approved ${snap.approved - page.approved} (total ${snap.approved}) on ${page.id}`);
       page.approved = snap.approved;
     }
+    if (snap.approved !== prevApproved || Number(snap.domSilentMs || 0) < 8000) page.lastActivity = now;
     if (snap.choices > page.choices) {
       log(`selected choice "${snap.lastChoice}" on ${page.id}`);
       page.choices = snap.choices;
@@ -252,6 +291,38 @@ async function tick(page) {
       log(`login required on ${page.id}; sign in to Google in the browser window${hint}`);
     }
     if (!snap.loginLost) page.loginWarned = false;
+    // 死流检测：只刷新同一标签页，不发送任何消息，避免网络断流后点不到 Allow。
+    const netDead = snap.busy && opts.netStallMs > 0 && page.net.armed && page.net.open.size === 0 &&
+      now - page.net.lastAt > opts.netStallMs && Number(snap.domSilentMs || 0) > opts.netStallMs;
+    const silentTooLong = snap.busy && opts.silentReloadMs > 0 && now - page.lastActivity > opts.silentReloadMs;
+    if (netDead || silentTooLong) {
+      log(`stall reload ${page.id}: ${netDead ? "network stream dead" : "busy with no change"} (no message sent)`);
+      page.lastActivity = now;
+      page.net.lastAt = now;
+      page.net.open.clear();
+      page.net.armed = false;
+      await page.s.send("Page.reload").catch((e) => log(`reload ${page.id} failed: ${e.message}`));
+      return;
+    }
+    if (!snap.loginLost && !snap.hasBox && !snap.busy && opts.skeletonReloadMs > 0) {
+      page.skeletonSince ||= now;
+      if (now - page.skeletonSince > opts.skeletonReloadMs) {
+        const recent = page.skelReload.attempts.filter((t) => now - t < 3600000);
+        if (recent.length < 3 && now - page.skelReload.lastAt > 300000) {
+          page.skelReload.attempts = [...recent, now];
+          page.skelReload.lastAt = now;
+          page.skeletonSince = now;
+          log(`stall reload ${page.id}: no composer for ${opts.skeletonReloadMs}ms (skeleton)`);
+          page.net.lastAt = now;
+          page.net.open.clear();
+          page.net.armed = false;
+          await page.s.send("Page.reload").catch((e) => log(`reload ${page.id} failed: ${e.message}`));
+          return;
+        }
+      }
+    } else {
+      page.skeletonSince = 0;
+    }
   } catch (e) {
     if (page.lastError !== e.message) { page.lastError = e.message; log(`tick ${page.id}: ${e.message}`); }
   } finally {

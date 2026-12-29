@@ -18,7 +18,18 @@
 // - 休息提示与决策弹窗（只有前者应该被点掉）
 // - 选择题卡（推荐项应被选中并提交）
 const conv = document.getElementById("conv");
+try { sessionStorage.gwpLoads = String((Number(sessionStorage.gwpLoads) || 0) + 1); } catch {}
 window.mock = { allowClicks: 0, dialogClicks: {} };
+window.mock.loads = () => { try { return Number(sessionStorage.gwpLoads) || 0; } catch { return 0; } };
+// 死流检测用：显示为忙（停止按钮）、移除输入框、发起一条流请求
+window.mock.busy = () => {
+  const b = document.createElement("button");
+  b.setAttribute("aria-label", "停止");
+  b.textContent = "停止";
+  conv.append(b);
+};
+window.mock.removeComposer = () => { document.querySelector("rich-textarea")?.remove(); };
+window.mock.stream = () => { fetch("/processSession?t=" + Date.now()).catch(() => {}); };
 window.mock.allow = (text, aria, tag, disabled) => {
   const b = document.createElement("button");
   if (text) b.textContent = text;

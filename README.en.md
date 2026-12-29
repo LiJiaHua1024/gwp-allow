@@ -14,6 +14,7 @@ Extracted from GWP (Gemini Work Pilot), it keeps only the auto-click behavior—
 - **Break reminders**: Dismisses "take a break" / "休息一下" modal dialogs that contain only a single `Got it` / `知道了` button. Other multi-button confirmation or decision dialogs are left untouched.
 - **Background keep-alive**: Launches the browser with background throttling disabled and overrides `visibilityState` / `hidden` in-page so background tabs keep rendering.
 - **Clean exit**: On `Ctrl-C` (`SIGINT`) or `SIGTERM`, removes the injected observer and page script before disconnecting CDP, leaving the browser window and profile intact.
+- **Dead-flow detection and auto-reload**: Reloads only the same tab and never sends any message. Reloads when the page looks busy, has no open stream request (`processSession` / `batchexecute`) and the DOM has been still for 3 minutes; when busy with no activity at all for 15 minutes; and when the composer is missing (empty shell after a failed load or network blip) without a login prompt for 90 seconds, at most 3 times per hour with a 5-minute gap. The page script is re-injected after reload, so Allow clicking keeps working.
 - **Auto-discover new conversations (`--discover`, off by default)**: Reads the Gemini sidebar's recent conversation list every 20 seconds; a new conversation within the top 15 recent items opens in this browser so auto-approval handles it too. Old unseen conversations are not opened. To limit memory, 5 conversation tabs is the target cap, but a newly appearing or reopened tab is never closed for 30 minutes, and a page still loading is never closed; only fully loaded auto-opened tabs with no pending approval and 30 minutes of idle time are reclaimed when over the cap.
 
 ## Usage
@@ -53,6 +54,9 @@ On Linux servers without a display, the tool tries `xvfb-run` first and falls ba
 | `--poll <ms>` | `3000` | Tab scan and status poll interval in ms (min `100`; in-page clicks are triggered by a `MutationObserver` with 100 ms debounce) |
 | `--url-match <text>` | `gemini.google.com/app` | URL substring filter for watched tabs |
 | `--discover` | off | Discover new conversations from the sidebar and open them here (with default `/app` watching) |
+| `--net-stall-ms <ms>` | `180000` | Reload the same tab when busy with no open stream request and a still DOM for this long (`0` disables) |
+| `--silent-reload-ms <ms>` | `900000` | Reload the same tab when busy with no activity at all for this long (`0` disables) |
+| `--skeleton-reload-ms <ms>` | `90000` | Reload the same tab when the composer is missing (not a login prompt) for this long (`0` disables) |
 | `-h`, `--help` / `-v`, `--version` | - | Show help or version |
 | `CHROME_PATH` | auto-detected | Path to the Chrome / Chromium / Edge executable |
 | `GWP_ALLOW_PROFILE` | `~/.gwp-allow/chrome-profile` | Override the default profile directory |
@@ -63,7 +67,7 @@ On Linux servers without a display, the tool tries `xvfb-run` first and falls ba
 npm test
 ```
 
-Runs end-to-end tests against `test/mock.html` with a local headless browser (no requests to `gemini.google.com`), covering English/Chinese buttons, `aria-label`, disabled filtering, delayed rendering, choice cards, break reminders, multi-button decision dialog protection, new tabs, `--url-match` filtering, and `SIGINT` cleanup.
+Runs end-to-end tests against `test/mock.html` with a local headless browser (no requests to `gemini.google.com`), covering English/Chinese buttons, `aria-label`, disabled filtering, delayed rendering, choice cards, break reminders, multi-button decision dialog protection, dead-flow auto-reload, new tabs, `--url-match` filtering, and `SIGINT` cleanup.
 
 ## Notes & Limitations
 
