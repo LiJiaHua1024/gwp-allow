@@ -85,12 +85,25 @@ test('closed-by-us tab does not bounce back open before cooldown and topK', () =
   st.autoClosed.c1 = NOW - 1200001;
   const later = planDiscoveryActions({ items: [item('c1')], targets: [], state: st, now: NOW, opts: { reopenCooldownMs: 1200000, reopenTopK: 4 } });
   assert.equal(later.planOpens.length, 1);
-  const outside = planDiscoveryActions({ items: [item('x'), item('y'), item('z'), item('c1')], targets: [], state: st, now: NOW, opts: { reopenCooldownMs: 1200000, reopenTopK: 4 } });
+  const outside = planDiscoveryActions({ items: [item('w'), item('x'), item('y'), item('z'), item('c1')], targets: [], state: st, now: NOW, opts: { reopenCooldownMs: 1200000, reopenTopK: 4 } });
   assert.ok(!outside.planOpens.some((o) => o.id === 'c1'));
 });
 test('missing state fields never crash cleanup and opens per cycle are capped', () => {
   assert.doesNotThrow(() => planDiscoveryActions({ items: [item('c1'), item('c2'), item('c3')], targets: [tab('t1', 'c1'), tab('t2', 'c2')], state: { opened: { c1: {} } }, now: NOW, opts: { maxConvTabs: 0, closeIdleMs: 0 } }));
   const r = planDiscoveryActions({ items: ['a', 'b', 'c', 'd'].map(item), targets: [], state: {}, now: NOW, opts: { maxOpensPerCycle: 2 } });
   assert.deepEqual(r.planOpens.map((x) => x.id), ['a', 'b']);
+});
+
+test('stuck blank skeleton older than loadingGraceMs is closed while fresh loading tab survives', () => {
+  const st = normalizeDiscoveryState({ opened: { c1: { at: NOW - 600000 }, c2: { at: NOW - 590000 }, c3: { at: NOW - 580000 } }, tabs: { tc1: { firstSeenAt: NOW - 600000 }, tc2: { firstSeenAt: NOW - 590000 }, tc3: { firstSeenAt: NOW - 30000 } } });
+  const r = planDiscoveryActions({ items: [item('c3'), item('c2'), item('c1')], targets: [tab('tc3', 'c3'), tab('tc2', 'c2'), tab('tc1', 'c1')], state: st, infoById: { tc1: { loading: true, busy: false, allow: false }, tc3: { loading: true, busy: false, allow: false } }, now: NOW, opts: { maxConvTabs: 1 } });
+  assert.ok(r.closeTargetIds.includes('tc1'));
+  assert.ok(!r.closeTargetIds.includes('tc3'));
+});
+test('closed task behind pinned items in sidebar is auto-reopened after cooldown', () => {
+  const st = normalizeDiscoveryState({ seen: ['p0','p1','p2','p3','p4','p5','p6', 'taskC'], opened: { taskC: { at: NOW - 600000 } }, autoClosed: { taskC: NOW - 240000 } });
+  const items = [item('p0'), item('p1'), item('p2'), item('p3'), item('p4'), item('p5'), item('p6'), item('taskC')];
+  const r = planDiscoveryActions({ items, targets: [], state: st, now: NOW });
+  assert.ok(r.planOpens.some((o) => o.id === 'taskC'));
 });
 console.log(`\n${passed} passed`);

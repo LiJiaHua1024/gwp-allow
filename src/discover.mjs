@@ -30,8 +30,9 @@ export const DEFAULT_DISCOVER_OPTS = {
   topWindow: 15,
   maxConvTabs: 5,
   closeIdleMs: 30 * 60000,
-  reopenCooldownMs: 20 * 60000,
-  reopenTopK: 4,
+  loadingGraceMs: 3 * 60000,
+  reopenCooldownMs: 3 * 60000,
+  reopenTopK: 15,
   maxOpensPerCycle: 3,
 };
 
@@ -75,23 +76,27 @@ export function planDiscoveryActions({ items = [], targets = [], state: rawState
   const planOpens = [];
   const scheduled = new Set();
   const limit = Math.min(items.length, o.topWindow);
-  for (let idx = 0; idx < limit; idx++) {
-    if (planOpens.length >= o.maxOpensPerCycle) break;
-    const item = items[idx];
-    if (!item || typeof item.id !== 'string' || !/^[\w-]{1,80}$/.test(item.id)) continue;
-    if (byConv.has(item.id) || scheduled.has(item.id)) continue;
-    if (!seenSet.has(item.id)) {
-      seenSet.add(item.id);
-      state.seen.push(item.id);
-      scheduled.add(item.id);
-      state.opened[item.id] = { at: now, title: item.title || '' };
-      planOpens.push({ id: item.id, title: item.title || '', isNew: true });
-    } else {
-      const lastClosed = Number(state.autoClosed[item.id] || 0);
-      if (lastClosed > 0 && idx < o.reopenTopK && now - lastClosed >= o.reopenCooldownMs) {
+  // Reopen previously active closed tasks FIRST, then open brand-new sidebar conversations.
+  for (const phase of ['reopen', 'new']) {
+    for (let idx = 0; idx < limit; idx++) {
+      if (planOpens.length >= o.maxOpensPerCycle) break;
+      const item = items[idx];
+      if (!item || typeof item.id !== 'string' || !/^[\w-]{1,80}$/.test(item.id)) continue;
+      if (byConv.has(item.id) || scheduled.has(item.id)) continue;
+      if (phase === 'reopen') {
+        if (!seenSet.has(item.id)) continue;
+        const lastClosed = Number(state.autoClosed[item.id] || 0);
+        if (lastClosed > 0 && idx < o.reopenTopK && now - lastClosed >= o.reopenCooldownMs) {
+          scheduled.add(item.id);
+          state.opened[item.id] = { at: now, title: item.title || '' };
+          planOpens.push({ id: item.id, title: item.title || '', isNew: false });
+        }
+      } else if (!seenSet.has(item.id)) {
+        seenSet.add(item.id);
+        state.seen.push(item.id);
         scheduled.add(item.id);
         state.opened[item.id] = { at: now, title: item.title || '' };
-        planOpens.push({ id: item.id, title: item.title || '', isNew: false });
+        planOpens.push({ id: item.id, title: item.title || '', isNew: true });
       }
     }
   }
@@ -122,9 +127,13 @@ export function planDiscoveryActions({ items = [], targets = [], state: rawState
     for (const t of group) {
       if (closeSet.has(t.id)) continue;
       const info = infoById[t.id];
-      if (!info || info.loading || info.busy || info.allow) continue;
-      const effectiveAt = Math.max(Number(state.opened[conv]?.at || 0), Number(state.tabs[t.id]?.firstSeenAt || 0));
-      if (now - effectiveAt < o.closeIdleMs) continue;
+      if (!info || info.busy || info.allow) continue;
+      const firstSeen = Number(state.tabs[t.id]?.firstSeenAt || 0);
+      const isLoading = info.loading && (now - firstSeen < o.loadingGraceMs);
+      if (isLoading) continue;
+      const effectiveAt = Math.max(Number(state.opened[conv]?.at || 0), firstSeen);
+      const idleRequired = info.loading ? 0 : o.closeIdleMs;
+      if (now - effectiveAt < idleRequired) continue;
       closeSet.add(t.id);
     }
     if (group.length && group.every((t) => closeSet.has(t.id))) closeAllOfConv.add(conv);
