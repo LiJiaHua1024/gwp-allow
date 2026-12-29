@@ -2,9 +2,9 @@
 // 由 bin/gwp-allow.mjs 通过 CDP 注入。/*MATCH*/null 会在注入前换成一个 URL 子串，
 // 用来确认当前页仍是目标页面（避免标签页被导航去别的网站后还在乱点）。
 (() => {
-  const VERSION = 3;
+  const VERSION = 4;
   const MATCH = /*MATCH*/null;
-  const prev = window.__gwp;
+  const prev = window.__gwpAllow;
   if (prev && prev.version === VERSION) return;
   if (prev && typeof prev.dispose === "function") { try { prev.dispose(); } catch {} }
   else if (prev && prev.observer) prev.observer.disconnect();
@@ -12,7 +12,7 @@
   const st = { version: VERSION, approved: 0, choices: 0, lastChoice: "", lastClickAt: 0, lastChoiceAt: 0,
     observer: null, breaksDismissed: 0, lastBreakAt: 0, lastBreakText: "", sweepTimer: null, choiceTimer: null,
     disposed: false };
-  window.__gwp = st;
+  window.__gwpAllow = st;
   const onTarget = () => !MATCH || location.href.includes(MATCH);
 
   // 后台标签页里 Gemini 会暂停渲染：批准卡不出现、DOM 不更新。这个浏览器只服务于本工具，
@@ -39,7 +39,7 @@
         delete document.hidden;
       } catch {}
     }
-    if (window.__gwp === st) delete window.__gwp;
+    if (window.__gwpAllow === st) delete window.__gwpAllow;
   };
 
   const label = (b) => (b.getAttribute("aria-label") || "").trim();
@@ -48,7 +48,7 @@
   // 永远优先点「Allow for this chat / 在此对话中允许」；旧版单按钮 Allow/允许 次之；Allow once 只作兜底。
   const allowRank = (t) => {
     const s = t.trim().toLowerCase();
-    if (s === "allow for this chat" || s === "在此对话中允许") return 3;
+    if (s === "allow for this chat" || s === "在此对话中允许" || s === "在此聊天中允许" || s === "允许此次对话") return 3;
     if (s === "allow" || s === "允许") return 2;
     if (s === "allow once" || s === "允许一次") return 1;
     return 0;
@@ -57,7 +57,8 @@
   // 历史批准卡的按钮是 disabled 的，只有当前待批的是 enabled；按钮可能没有 aria-label，两个通道都要看。
   // Don't allow / 不允许 与任何未知文案 rank 为 0，永不在候选里。
   const allowButtons = () => Array.from(document.querySelectorAll("button"))
-    .filter((b) => !b.disabled && b.getAttribute("aria-disabled") !== "true" && allowRankOf(b) > 0);
+    .filter((b) => !b.disabled && b.getAttribute("aria-disabled") !== "true" && allowRankOf(b) > 0)
+    .filter((b) => b.getClientRects().length > 0 && getComputedStyle(b).visibility !== "hidden");
 
   st.clickAllow = () => {
     if (st.disposed || !onTarget()) return 0;
@@ -176,7 +177,7 @@
   const start = () => {
     if (st.disposed) return;
     st.observer = new MutationObserver(scheduleSweep);
-    st.observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    st.observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "hidden"] });
     sweep();
   };
   if (document.body) start(); else document.addEventListener("DOMContentLoaded", start, { once: true });

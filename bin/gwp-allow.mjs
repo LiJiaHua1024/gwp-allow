@@ -24,7 +24,7 @@ Options:
   --headless           Launch Chrome headless (cannot log in interactively)
   --no-launch          Only attach to Chrome already listening on --port
   --poll <ms>          Poll interval in milliseconds (default: 3000)
-  --url-match <text>   URL substring of tabs to watch (default: gemini.google.com/app).
+  --url-match <text>   URL substring of tabs to watch (default: gemini.google.com/app/).
                        One conversation only: --url-match "gemini.google.com/app/<id>"
   --discover           Watch the Gemini sidebar for newly opened conversations and open
                        them in this browser so they are auto-approved too. Old unseen
@@ -55,7 +55,7 @@ function parseArgs(argv) {
     pollMs: 3000,
     headless: false,
     launch: true,
-    urlMatch: "gemini.google.com/app",
+    urlMatch: "gemini.google.com/app/",
     discover: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -226,7 +226,7 @@ async function tick(page) {
   if (page.ticking || stopping) return;
   page.ticking = true;
   try {
-    const raw = await page.s.eval("window.__gwp && window.__gwp.poll ? JSON.stringify(window.__gwp.poll()) : null");
+    const raw = await page.s.eval("window.__gwpAllow && window.__gwpAllow.poll ? JSON.stringify(window.__gwpAllow.poll()) : null");
     if (!raw) {
       await page.s.eval(pageAgent + ";1");
       page.lastError = null;
@@ -318,20 +318,22 @@ async function discoverStep() {
     items, targets, state: discoveryState, infoById, now: Date.now(),
     opts: { topWindow: DISCOVER_TOP_WINDOW, maxConvTabs: DISCOVER_MAX_CONV_TABS, closeIdleMs: DISCOVER_CLOSE_IDLE_MS },
   });
-  discoveryState = plan.state;
-  saveDiscoveryState(discoveryState);
-
   for (const p of plan.planOpens) {
     // Re-check live tabs immediately before opening so concurrent runs cannot duplicate.
     const live = await listTargets(opts.port).catch(() => []);
     if (live.some((t) => convIdOf(t.url) === p.id)) { log(`skip open (tab already open): ${p.id}`); continue; }
+    let openedOk = false;
     if (await openTabUrl(GEMINI_URL + "/" + p.id)) {
+      openedOk = true;
       log(p.isNew ? `discovered new conversation ${p.id} "${p.title}" -> opened` : `reopened active conversation ${p.id} -> opened`);
     } else {
       log(`open discovered ${p.id} failed`);
     }
+    if (!openedOk) { plan.state.seen = plan.state.seen.filter((x) => x !== p.id); delete plan.state.opened[p.id]; log("will retry open next cycle:", p.id); }
     await sleep(1500);
   }
+  discoveryState = plan.state;
+  saveDiscoveryState(discoveryState);
   for (const tid of plan.closeTargetIds) {
     if (await closeTabTarget(tid)) log(`closed idle/duplicate auto-opened tab ${tid}`);
     await sleep(300);
@@ -346,7 +348,7 @@ async function shutdown(code = 0) {
   for (const p of pages.values()) {
     cleanups.push((async () => {
       try {
-        await p.s.eval("window.__gwp && window.__gwp.dispose ? (window.__gwp.dispose(), 1) : 0", { timeoutMs: 1000 });
+        await p.s.eval("window.__gwpAllow && window.__gwpAllow.dispose ? (window.__gwpAllow.dispose(), 1) : 0", { timeoutMs: 1000 });
         if (p.scriptId) await p.s.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: p.scriptId }, { timeoutMs: 1000 });
       } catch {}
       try { p.s.close(); } catch {}

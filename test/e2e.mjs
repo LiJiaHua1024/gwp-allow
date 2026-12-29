@@ -65,7 +65,7 @@ app.stdout.on("data", (b) => { appLog += b; });
 app.stderr.on("data", (b) => { appLog += b; });
 
 try {
-  ok("injects the page agent", await waitFor(() => js("!!(window.__gwp && window.__gwp.snapshot)"), 10000), appLog.slice(-800));
+  ok("injects the page agent", await waitFor(() => js("!!(window.__gwpAllow && window.__gwpAllow.snapshot)"), 10000), appLog.slice(-800));
 
   await mock("allow", "Allow", null, "en");
   ok("clicks an English Allow button", await waitFor(() => disabled("en"), 5000), appLog.slice(-800));
@@ -113,7 +113,7 @@ try {
   const s2 = await connect(created.webSocketDebuggerUrl);
   const js2 = (code) => s2.eval(code);
   await waitFor(() => js2("typeof window.mock?.allow === 'function'"), 10000);
-  ok("injects into a tab opened later", await waitFor(() => js2("!!(window.__gwp && window.__gwp.snapshot)"), 10000), appLog.slice(-800));
+  ok("injects into a tab opened later", await waitFor(() => js2("!!(window.__gwpAllow && window.__gwpAllow.snapshot)"), 10000), appLog.slice(-800));
   await js2("window.mock.allow('Allow', null, 'late-tab')");
   ok("clicks Allow in a tab opened later",
     await waitFor(() => js2("!!document.querySelector('button[data-tag=\"late-tab\"]')?.disabled"), 5000),
@@ -128,7 +128,7 @@ try {
   await sleep(800);
   ok("leaves non-matching tabs alone",
     !(await js3("!!document.querySelector('button[data-tag=\"off-target\"]')?.disabled")) &&
-    !(await js3("!!(window.__gwp && window.__gwp.snapshot)")),
+    !(await js3("!!(window.__gwpAllow && window.__gwpAllow.snapshot)")),
     appLog.slice(-500));
   s3.close();
 
@@ -143,12 +143,12 @@ try {
   await sleep(500);
   ok("does not click after Ctrl-C",
     (await js("window.mock.allowClicks")) === clicksAtStop && !(await disabled("after-stop")));
-  ok("removes the page script on Ctrl-C", !(await js("!!window.__gwp")));
+  ok("removes the page script on Ctrl-C", !(await js("!!window.__gwpAllow")));
 
   await s.send("Page.reload");
   await waitFor(() => js("typeof window.mock?.allow === 'function'"), 10000);
   await sleep(500);
-  ok("does not re-inject the page script after Ctrl-C", !(await js("!!window.__gwp")));
+  ok("does not re-inject the page script after Ctrl-C", !(await js("!!window.__gwpAllow")));
 
   const tabA = await (await fetch(`http://127.0.0.1:${CDP}/json/new?${encodeURIComponent(BASE + "/app/conv3")}`, { method: "PUT" })).json();
   const tabB = await (await fetch(`http://127.0.0.1:${CDP}/json/new?${encodeURIComponent(BASE + "/app/conv4")}`, { method: "PUT" })).json();
@@ -165,9 +165,9 @@ try {
     await waitFor(() => jsA("typeof window.mock?.allow === 'function'"), 10000);
     await waitFor(() => jsB("typeof window.mock?.allow === 'function'"), 10000);
     ok("attaches to the tab matching --url-match",
-      await waitFor(() => jsA("!!(window.__gwp && window.__gwp.poll)"), 10000), app2Log.slice(-800));
+      await waitFor(() => jsA("!!(window.__gwpAllow && window.__gwpAllow.poll)"), 10000), app2Log.slice(-800));
     await sleep(400);
-    ok("does not attach to other conversation tabs", !(await jsB("!!window.__gwp")), app2Log.slice(-500));
+    ok("does not attach to other conversation tabs", !(await jsB("!!window.__gwpAllow")), app2Log.slice(-500));
     await jsA("window.mock.allow('Allow', null, 'targeted')");
     await jsB("window.mock.allow('Allow', null, 'untargeted')");
     ok("clicks Allow in the selected conversation",
