@@ -149,6 +149,16 @@ try {
   ok("net-stall: page agent re-injected after reload",
     await waitFor(() => js("!!(window.__gwpAllow && window.__gwpAllow.snapshot)"), 5000), appLog.slice(-500));
 
+  const loadsBefore3 = await js("window.mock.loads()");
+  await mock("taskMode");
+  await mock("busy");
+  await mock("stream");
+  await sleep(1600);
+  ok("net-stall: does not reload a computer-use task page",
+    (await js("window.mock.loads()")) === loadsBefore3 && (await js("!!document.querySelector('crust-task')")),
+    appLog.slice(-800));
+  await js("document.querySelector('crust-task')?.remove(); document.querySelectorAll('button[aria-label=\"停止\"]').forEach(b => b.remove()); 1");
+
  ok("logs approvals", /approved/.test(appLog), appLog.slice(-500));
 
   app.kill("SIGINT");

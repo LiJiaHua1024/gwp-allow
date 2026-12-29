@@ -2,7 +2,7 @@
 // 由 bin/gwp-allow.mjs 通过 CDP 注入。/*MATCH*/null 会在注入前换成一个 URL 子串，
 // 用来确认当前页仍是目标页面（避免标签页被导航去别的网站后还在乱点）。
 (() => {
-  const VERSION = 5;
+  const VERSION = 6;
   const MATCH = /*MATCH*/null;
   const prev = window.__gwpAllow;
   if (prev && prev.version === VERSION) return;
@@ -158,6 +158,8 @@
       lastChoice: st.lastChoice,
       breaksDismissed: st.breaksDismissed,
       busy: btns.some((b) => /停止|Stop/.test(label(b))),
+      // 计算机使用任务（<crust-task>）忙时会在云端跑长步骤，没有流请求不等于死流，不能刷新。
+      taskMode: !!document.querySelector("crust-task"),
       hasBox: hasComposer(),
       loginLost: !hasComposer() && hasSignIn(),
       domSilentMs: Date.now() - st.lastDomChange,

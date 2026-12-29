@@ -29,6 +29,8 @@ window.mock.busy = () => {
   conv.append(b);
 };
 window.mock.removeComposer = () => { document.querySelector("rich-textarea")?.remove(); };
+// 计算机使用任务页面标记：<crust-task> 存在时不应触发死流刷新
+window.mock.taskMode = () => { if (!document.querySelector("crust-task")) document.body.append(document.createElement("crust-task")); };
 window.mock.stream = () => { fetch("/processSession?t=" + Date.now()).catch(() => {}); };
 window.mock.allow = (text, aria, tag, disabled) => {
   const b = document.createElement("button");

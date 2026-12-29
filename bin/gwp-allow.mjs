@@ -292,9 +292,9 @@ async function tick(page) {
     }
     if (!snap.loginLost) page.loginWarned = false;
     // 死流检测：只刷新同一标签页，不发送任何消息，避免网络断流后点不到 Allow。
-    const netDead = snap.busy && opts.netStallMs > 0 && page.net.armed && page.net.open.size === 0 &&
+    const netDead = !snap.taskMode && snap.busy && opts.netStallMs > 0 && page.net.armed && page.net.open.size === 0 &&
       now - page.net.lastAt > opts.netStallMs && Number(snap.domSilentMs || 0) > opts.netStallMs;
-    const silentTooLong = snap.busy && opts.silentReloadMs > 0 && now - page.lastActivity > opts.silentReloadMs;
+    const silentTooLong = !snap.taskMode && snap.busy && opts.silentReloadMs > 0 && now - page.lastActivity > opts.silentReloadMs;
     if (netDead || silentTooLong) {
       log(`stall reload ${page.id}: ${netDead ? "network stream dead" : "busy with no change"} (no message sent)`);
       page.lastActivity = now;
@@ -304,7 +304,7 @@ async function tick(page) {
       await page.s.send("Page.reload").catch((e) => log(`reload ${page.id} failed: ${e.message}`));
       return;
     }
-    if (!snap.loginLost && !snap.hasBox && !snap.busy && opts.skeletonReloadMs > 0) {
+    if (!snap.taskMode && !snap.loginLost && !snap.hasBox && !snap.busy && opts.skeletonReloadMs > 0) {
       page.skeletonSince ||= now;
       if (now - page.skeletonSince > opts.skeletonReloadMs) {
         const recent = page.skelReload.attempts.filter((t) => now - t < 3600000);
