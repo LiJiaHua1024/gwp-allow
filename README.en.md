@@ -2,6 +2,10 @@
 
 # gwp-allow
 
+> **Archived and superseded by [gwk](https://github.com/LiJiaHua1024/gwk)**
+>
+> This repository is no longer maintained. Please migrate to **[LiJiaHua1024/gwk](https://github.com/LiJiaHua1024/gwk)**, a clean-room modular rewrite covering auto-approval, dead-stream/skeleton/hung-renderer recovery, conversation discovery and memory reclamation, sentinel auto-continue, optional LLM supervision, a Material Design 3 Web UI, and a TUI.
+
 `gwp-allow` is a zero-dependency Node.js CLI tool that watches Gemini pages (`gemini.google.com/app`) via the Chrome DevTools Protocol (CDP), automatically clicks enabled Allow / 允许 buttons, and handles Gemini Work choice cards and "take a break" dialogs.
 
 Extracted from GWP (Gemini Work Pilot), it keeps only the auto-click behavior—no message handling, local command execution, or Git integration.
